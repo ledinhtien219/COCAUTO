@@ -379,4 +379,45 @@ class ResourceParserTest {
         assertEquals(165_400L, earned.elixir)
         assertEquals(1_250L, earned.darkElixir)
     }
+
+    @Test
+    fun questClaimButtonDetection_acceptsFreeRewardsAndRejectsPaidGoldPass() {
+        assertTrue(ResourceParser.isClaimRewardButtonText("Nhận thưởng"))
+        assertTrue(ResourceParser.isClaimRewardButtonText("Nhận"))
+        assertTrue(ResourceParser.isClaimRewardButtonText("Claim Reward"))
+        assertTrue(ResourceParser.isClaimRewardButtonText("Claim"))
+
+        // Strictly reject already-claimed, Gold Pass, paid prices, or Gem spending!
+        assertFalse(ResourceParser.isClaimRewardButtonText("Đã nhận"))
+        assertFalse(ResourceParser.isClaimRewardButtonText("Claimed"))
+        assertFalse(ResourceParser.isClaimRewardButtonText("Kích hoạt Vé Vàng"))
+        assertFalse(ResourceParser.isClaimRewardButtonText("Activate Gold Pass"))
+        assertFalse(ResourceParser.isClaimRewardButtonText("Mua 129.000₫"))
+        assertFalse(ResourceParser.isClaimRewardButtonText("500 Ngọc"))
+
+        val profileLines = listOf(
+            OcrTextLine("Kẻ cướp vàng", NormRect(0.14f, 0.36f, 0.36f, 0.40f)),
+            OcrTextLine("250", NormRect(0.62f, 0.36f, 0.69f, 0.40f)),
+            OcrTextLine("Nhận thưởng", NormRect(0.72f, 0.36f, 0.86f, 0.40f)),
+            OcrTextLine("Kích hoạt Vé Vàng", NormRect(0.55f, 0.52f, 0.72f, 0.56f)),
+            OcrTextLine("Nhận", NormRect(0.74f, 0.52f, 0.84f, 0.56f)),
+        )
+        val safeButtons = ResourceParser.findSafeClaimButtons(profileLines) { true }
+        assertEquals(1, safeButtons.size)
+        assertEquals("Nhận thưởng", safeButtons.first().label)
+        assertEquals(250, safeButtons.first().estimatedGems)
+    }
+
+    @Test
+    fun gemBoxAndOverflowConversionKeywords_workSafely() {
+        assertTrue(ResourceParser.isGemBoxLabelText("Hộp Ngọc"))
+        assertTrue(ResourceParser.isGemBoxLabelText("Gem Box"))
+        assertFalse(ResourceParser.isGemBoxLabelText("Cây thông"))
+        assertTrue(ResourceParser.isRemoveObstacleButtonText("Loại bỏ"))
+        assertTrue(ResourceParser.isRemoveObstacleButtonText("Remove"))
+
+        assertTrue(ResourceParser.isConvertOverflowToGemsDialog("Kho đầy! Bán lấy 50 Ngọc?"))
+        assertTrue(ResourceParser.isConvertOverflowToGemsDialog("Storage full! Sell for 10 Gems?"))
+        assertFalse(ResourceParser.isConvertOverflowToGemsDialog("Không đủ tài nguyên! Mua thêm 500 Ngọc?"))
+    }
 }

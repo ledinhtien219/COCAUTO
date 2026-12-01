@@ -184,12 +184,23 @@ data class UpdateConfig(
 }
 
 @Serializable
+data class QuestGemConfig(
+    val enabled: Boolean = true,
+    val autoClaimAchievements: Boolean = true,
+    val autoClaimSeasonRewards: Boolean = true,
+    val autoConvertFullRewardsToGems: Boolean = true,
+    val autoClearGemBox: Boolean = true,
+    val checkIntervalMinutes: Int = 10,
+)
+
+@Serializable
 data class BotConfig(
     val runMode: BotRunMode = BotRunMode.HOME_ONLY,
     val bridge: BridgeConfig = BridgeConfig(),
     val homeFarm: HomeFarmConfig = HomeFarmConfig(),
     val builderBase: BuilderBaseConfig = BuilderBaseConfig(),
     val upgrade: AutoUpgradeConfig = AutoUpgradeConfig(),
+    val questGem: QuestGemConfig = QuestGemConfig(),
     val safety: SessionSafetyConfig = SessionSafetyConfig(),
     val update: UpdateConfig = UpdateConfig(),
 )

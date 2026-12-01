@@ -246,6 +246,12 @@ fun DashboardTab(
                     text = "Ngắn → Tường",
                     color = ClashGold,
                 )
+                if (config.questGem.enabled) {
+                    StatusPill(
+                        text = "Auto nhận Gem",
+                        color = ClashEmerald,
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -367,7 +373,12 @@ fun DashboardTab(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatTile("Vàng cướp", formatShort(s.estimatedGoldLooted), ClashGold, Modifier.weight(1f))
                 StatTile("Dầu cướp", formatShort(s.estimatedElixirLooted), ClashElixir, Modifier.weight(1f))
-                StatTile("Khôi phục lỗi", "${s.reconnectRecoveries}", ClashSky, Modifier.weight(1f))
+                StatTile(
+                    label = "Nhiệm vụ / Gem",
+                    value = if (s.gemsEarned > 0) "${s.questsClaimed} (+${s.gemsEarned})" else "${s.questsClaimed}",
+                    accent = ClashEmerald,
+                    modifier = Modifier.weight(1f),
+                )
             }
             Spacer(modifier = Modifier.height(8.dp))
             Row(

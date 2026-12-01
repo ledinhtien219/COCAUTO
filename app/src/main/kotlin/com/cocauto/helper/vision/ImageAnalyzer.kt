@@ -321,7 +321,8 @@ object ImageAnalyzer {
                 val v = hsv[2]
                 val isGoldCoin = h in 40f..58f && s >= 0.65f && v >= 0.78f
                 val isElixirDrop = h in 285f..330f && s >= 0.58f && v >= 0.62f
-                if (isGoldCoin || isElixirDrop) {
+                val isGemMineCrystal = h in 118f..155f && s >= 0.62f && v >= 0.65f
+                if (isGoldCoin || isElixirDrop || isGemMineCrystal) {
                     // Confirm nearby bright bubble ring pixel (characteristic white/cream outline of CoC collector icon)
                     if (hasBrightBubbleHalo(frame, x, y, step)) {
                         rawHits.add(NormPoint(x.toFloat() / frame.width, y.toFloat() / frame.height))
@@ -364,6 +365,149 @@ object ImageAnalyzer {
             }
         }
         return brightRingHits >= 2
+    }
+
+    /**
+     * Verifies whether an OCR text label sits inside a bright Clash of Clans green CTA button
+     * (e.g. "Nhận thưởng", "Nhận", "Claim") — strictly rejecting gold/blue/red/gray locked or paid buttons!
+     */
+    fun isGreenActionButton(frame: Bitmap, textBounds: NormRect): Boolean {
+        if (frame.isRecycled || frame.width < 100 || frame.height < 100) return false
+        val expanded = NormRect(
+            left = (textBounds.left - 0.025f).coerceIn(0f, 0.96f),
+            top = (textBounds.top - 0.018f).coerceIn(0f, 0.96f),
+            right = (textBounds.right + 0.025f).coerceIn(0.04f, 0.995f),
+            bottom = (textBounds.bottom + 0.018f).coerceIn(0.04f, 0.995f),
+        ).normalized()
+
+        val startX = (expanded.left * frame.width).toInt().coerceIn(0, frame.width - 1)
+        val endX = (expanded.right * frame.width).toInt().coerceIn(startX + 1, frame.width)
+        val startY = (expanded.top * frame.height).toInt().coerceIn(0, frame.height - 1)
+        val endY = (expanded.bottom * frame.height).toInt().coerceIn(startY + 1, frame.height)
+
+        val hsv = FloatArray(3)
+        var greenVotes = 0
+        var total = 0
+        val cols = 12
+        val rows = 6
+
+        for (r in 0 until rows) {
+            val py = (startY + ((endY - startY) * (r + 0.5f) / rows)).toInt().coerceIn(0, frame.height - 1)
+            for (c in 0 until cols) {
+                val px = (startX + ((endX - startX) * (c + 0.5f) / cols)).toInt().coerceIn(0, frame.width - 1)
+                Color.colorToHSV(frame.getPixel(px, py), hsv)
+                val h = hsv[0]
+                val s = hsv[1]
+                val v = hsv[2]
+                total++
+                if (h in 78f..145f && s >= 0.45f && v >= 0.45f) {
+                    greenVotes++
+                }
+            }
+        }
+        return total > 0 && (greenVotes.toFloat() / total) >= 0.24f
+    }
+
+    /**
+     * Checks whether a HUD icon region displays Clash of Clans's vivid crimson notification badge
+     * (e.g. claimable Achievement count on top-left Profile or claimable Season Challenge count "31").
+     */
+    fun hasRedNotificationBadge(frame: Bitmap, rect: NormRect): Boolean {
+        if (frame.isRecycled || frame.width < 100 || frame.height < 100) return false
+        val norm = rect.normalized()
+        val startX = (norm.left * frame.width).toInt().coerceIn(0, frame.width - 1)
+        val endX = (norm.right * frame.width).toInt().coerceIn(startX + 1, frame.width)
+        val startY = (norm.top * frame.height).toInt().coerceIn(0, frame.height - 1)
+        val endY = (norm.bottom * frame.height).toInt().coerceIn(startY + 1, frame.height)
+
+        val hsv = FloatArray(3)
+        var redVotes = 0
+        val cols = 14
+        val rows = 10
+        for (r in 0 until rows) {
+            val py = (startY + ((endY - startY) * (r + 0.5f) / rows)).toInt().coerceIn(0, frame.height - 1)
+            for (c in 0 until cols) {
+                val px = (startX + ((endX - startX) * (c + 0.5f) / cols)).toInt().coerceIn(0, frame.width - 1)
+                Color.colorToHSV(frame.getPixel(px, py), hsv)
+                val h = hsv[0]
+                val s = hsv[1]
+                val v = hsv[2]
+                if ((h <= 12f || h >= 348f) && s >= 0.68f && v >= 0.62f) {
+                    redVotes++
+                }
+            }
+        }
+        return redVotes >= 5
+    }
+
+    /**
+     * Scans the zoomed-out Home Village grass for candidate Gem Box ("Hộp Ngọc", +25 Gems) locations
+     * characterized by vivid glowing emerald-cyan crystal pixels adjacent to golden chest trim.
+     * Callers MUST still verify OCR says "Hộp Ngọc" / "Gem Box" after tapping before removing!
+     */
+    fun findGemBoxPoints(frame: Bitmap, maxPoints: Int = 4): List<NormPoint> {
+        if (frame.isRecycled || frame.width < 200 || frame.height < 120) return emptyList()
+
+        val hsv = FloatArray(3)
+        val scanLeft = (frame.width * 0.16f).toInt()
+        val scanRight = (frame.width * 0.84f).toInt()
+        val scanTop = (frame.height * 0.15f).toInt()
+        val scanBottom = (frame.height * 0.78f).toInt()
+        val step = (frame.width / 130).coerceIn(7, 18)
+
+        val rawHits = mutableListOf<NormPoint>()
+        var y = scanTop
+        while (y < scanBottom) {
+            var x = scanLeft
+            while (x < scanRight) {
+                Color.colorToHSV(frame.getPixel(x, y), hsv)
+                val h = hsv[0]
+                val s = hsv[1]
+                val v = hsv[2]
+                // Glowing emerald-cyan Gem Box crystal (much bluer & more saturated than dull olive village grass)
+                if (h in 122f..166f && s >= 0.68f && v >= 0.62f) {
+                    if (hasNearbyGoldTrim(frame, x, y, step * 2)) {
+                        rawHits.add(NormPoint(x.toFloat() / frame.width, y.toFloat() / frame.height))
+                    }
+                }
+                x += step
+            }
+            y += step
+        }
+
+        val clustered = mutableListOf<NormPoint>()
+        for (hit in rawHits) {
+            val existsNearby = clustered.any { existing ->
+                hypot((existing.x - hit.x).toDouble(), (existing.y - hit.y).toDouble()) < 0.065
+            }
+            if (!existsNearby) {
+                clustered.add(hit)
+                if (clustered.size >= maxPoints) break
+            }
+        }
+        return clustered
+    }
+
+    private fun hasNearbyGoldTrim(frame: Bitmap, cx: Int, cy: Int, radius: Int): Boolean {
+        val offsets = arrayOf(
+            intArrayOf(0, radius),
+            intArrayOf(-radius, radius / 2),
+            intArrayOf(radius, radius / 2),
+            intArrayOf(-radius, 0),
+            intArrayOf(radius, 0),
+            intArrayOf(0, -radius),
+        )
+        val hsv = FloatArray(3)
+        var goldHits = 0
+        for (o in offsets) {
+            val px = (cx + o[0]).coerceIn(0, frame.width - 1)
+            val py = (cy + o[1]).coerceIn(0, frame.height - 1)
+            Color.colorToHSV(frame.getPixel(px, py), hsv)
+            if (hsv[0] in 32f..58f && hsv[1] >= 0.55f && hsv[2] >= 0.62f) {
+                goldHits++
+            }
+        }
+        return goldHits >= 1
     }
 
     /**

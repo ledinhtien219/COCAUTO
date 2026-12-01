@@ -23,6 +23,7 @@ import kotlinx.coroutines.CancellationException
 class BotOrchestrator(
     private val homeFarmEngine: HomeFarmEngine = HomeFarmEngine(),
     private val upgradeEngine: AutoUpgradeEngine = AutoUpgradeEngine(),
+    private val questGemEngine: AutoQuestGemEngine = AutoQuestGemEngine(),
     private val builderBaseEngine: BuilderBaseFarmEngine = BuilderBaseFarmEngine(),
 ) {
     private var completedHomeCycles = 0
@@ -217,6 +218,10 @@ class BotOrchestrator(
         // 2. Single-frame parallel snapshot (Resources + Fill% + Builders + Lab) shared across Upgrade & Full-Storage checks!
         val snapshot = upgradeEngine.readFullHomeSnapshot(ctx)
         val afterUpgrade = upgradeEngine.runUpgradeCycle(ctx, preSnapshot = snapshot) ?: snapshot
+
+        // 2.5. Auto Claim Achievements / Season Challenge rewards & clear Gem Box (+25 Gems)
+        val curBuilders = afterUpgrade?.builders ?: snapshot?.builders ?: com.cocauto.helper.model.BuilderStatus()
+        questGemEngine.runQuestGemCycle(ctx, curBuilders)
 
         // 3. Always update live Home Village stats (resources, storage %, builders) + check full-storage gate
         if (afterUpgrade != null) {

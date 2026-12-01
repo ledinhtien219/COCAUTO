@@ -74,6 +74,9 @@ data class CalibrationProfile(
     val labMenuRoi: NormRect = NormRect(0.180f, 0.220f, 0.820f, 0.780f),
     val labStartButton: NormPoint = NormPoint(0.700f, 0.790f),
     val dismissAreaPoint: NormPoint = NormPoint(0.030f, 0.450f),
+    val profileBadgeButton: NormPoint = NormPoint(0.088f, 0.105f),
+    val seasonChallengesButton: NormPoint = NormPoint(0.178f, 0.915f),
+    val modalCloseButton: NormPoint = NormPoint(0.935f, 0.075f),
 
     // Battle & Scouting ROIs & buttons
     val enemyLootRoi: NormRect = NormRect(0.045f, 0.105f, 0.215f, 0.300f),
@@ -159,7 +162,7 @@ data class CalibrationProfile(
     }
 
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 6
+        const val CURRENT_SCHEMA_VERSION = 7
 
         fun forScreenDimensions(width: Int, height: Int): CalibrationProfile {
             val landscapeW = maxOf(width, height).coerceAtLeast(1)

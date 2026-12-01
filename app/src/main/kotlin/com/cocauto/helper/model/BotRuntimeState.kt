@@ -31,6 +31,7 @@ enum class GameScreenState(val label: String) {
     BATTLE_SUMMARY("Tổng kết trận"),
     BUILDER_SUGGESTIONS_OPEN("Gợi ý Thợ xây"),
     LAB_MENU_OPEN("Phòng thí nghiệm"),
+    QUEST_MENU_OPEN("Nhiệm vụ / Nhận Gem"),
     POPUP_DIALOG("Hộp thoại thông báo"),
     UNKNOWN("Chưa xác định"),
 }
@@ -120,6 +121,8 @@ data class SessionStats(
     val buildingsUpgraded: Int = 0,
     val wallsUpgraded: Int = 0,
     val labUpgradesStarted: Int = 0,
+    val questsClaimed: Int = 0,
+    val gemsEarned: Int = 0,
     val reconnectRecoveries: Int = 0,
     val lastHomeResources: HomeResources = HomeResources(),
     val lastStorageFill: StorageFillLevels = StorageFillLevels(),

@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Diamond
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.HomeRepairService
@@ -70,6 +71,7 @@ fun FarmTab(
     onUpdateConfig: ((BotConfig) -> BotConfig) -> Unit,
 ) {
     val home = config.homeFarm
+    val quest = config.questGem
     val bb = config.builderBase
     val safety = config.safety
     var showAdvancedDeploy by rememberSaveable { mutableStateOf(false) }
@@ -265,6 +267,66 @@ fun FarmTab(
                         title = "Đánh luôn nếu chạm giới hạn Next",
                         checked = home.attackWhenMaxNextReached,
                         onCheckedChange = { v -> onUpdateConfig { it.copy(homeFarm = it.homeFarm.copy(attackWhenMaxNextReached = v)) } },
+                    )
+                }
+            }
+        }
+
+        // 1.5. AUTO QUEST & FREE GEM COLLECTOR
+        ExpandableSectionCard(
+            title = "Auto Nhiệm vụ & Nhận Gem",
+            subtitle = "Tự nhận Gem Thành tích, thưởng Thử thách Mùa miễn phí & dọn Hộp Ngọc (+25 Gem)",
+            icon = Icons.Default.Diamond,
+            accentColor = if (quest.enabled) ClashEmerald else TextSecondary,
+            badgeText = if (quest.enabled) "Bật • ${quest.checkIntervalMinutes}p" else "Đang tắt",
+            badgeColor = if (quest.enabled) ClashEmerald else TextSecondary,
+            initiallyExpanded = false,
+        ) {
+            SettingSwitchRow(
+                title = "Bật Auto làm & nhận thưởng Gem",
+                subtitle = "Tuyệt đối chỉ bấm nút xanh miễn phí — không bao giờ mua Vé Vàng hay tiêu Gem",
+                checked = quest.enabled,
+                onCheckedChange = { v -> onUpdateConfig { it.copy(questGem = it.questGem.copy(enabled = v)) } },
+            )
+
+            AnimatedVisibility(visible = quest.enabled) {
+                Column {
+                    SettingDivider()
+                    SettingSwitchRow(
+                        title = "Nhận Gem từ Thành tích (Hồ sơ → Thành tích)",
+                        subtitle = "Tự mở hồ sơ, cuộn và bấm mọi nút Nhận thưởng (+5 đến +2.000 Gem)",
+                        checked = quest.autoClaimAchievements,
+                        onCheckedChange = { v -> onUpdateConfig { it.copy(questGem = it.questGem.copy(autoClaimAchievements = v)) } },
+                    )
+                    SettingDivider()
+                    SettingSwitchRow(
+                        title = "Nhận thưởng Thử thách Mùa (Miễn phí)",
+                        subtitle = "Tự mở mục Thử thách khi có chấm đỏ, nhận các mốc miễn phí",
+                        checked = quest.autoClaimSeasonRewards,
+                        onCheckedChange = { v -> onUpdateConfig { it.copy(questGem = it.questGem.copy(autoClaimSeasonRewards = v)) } },
+                    )
+                    SettingDivider()
+                    SettingSwitchRow(
+                        title = "Đổi vật phẩm tràn kho sang Gem miễn phí",
+                        subtitle = "Nếu thuốc phép đầy kho khi nhận thưởng, tự xác nhận đổi ra +10~50 Gem",
+                        checked = quest.autoConvertFullRewardsToGems,
+                        onCheckedChange = { v -> onUpdateConfig { it.copy(questGem = it.questGem.copy(autoConvertFullRewardsToGems = v)) } },
+                    )
+                    SettingDivider()
+                    SettingSwitchRow(
+                        title = "Tự tìm & dọn Hộp Ngọc (+25 Gem)",
+                        subtitle = "Khi có Thợ rảnh, xác nhận đúng OCR 'Hộp Ngọc' rồi mới cho dọn",
+                        checked = quest.autoClearGemBox,
+                        onCheckedChange = { v -> onUpdateConfig { it.copy(questGem = it.questGem.copy(autoClearGemBox = v)) } },
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    IntNumberField(
+                        label = "Chu kỳ kiểm tra nhiệm vụ & Hộp Ngọc",
+                        value = quest.checkIntervalMinutes,
+                        min = 2,
+                        max = 120,
+                        suffix = "phút",
+                        onValueChange = { v -> onUpdateConfig { it.copy(questGem = it.questGem.copy(checkIntervalMinutes = v)) } },
                     )
                 }
             }

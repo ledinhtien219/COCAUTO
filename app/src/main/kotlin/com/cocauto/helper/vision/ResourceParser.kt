@@ -27,6 +27,12 @@ data class OcrTextLine(
     val center: NormPoint get() = bounds.centerPoint()
 }
 
+data class SafeClaimButton(
+    val label: String,
+    val tapPoint: NormPoint,
+    val estimatedGems: Int = 0,
+)
+
 /**
  * Pure Kotlin parsers and decision helpers for Clash of Clans OCR outputs (English & Vietnamese).
  */
@@ -928,5 +934,142 @@ object ResourceParser {
             norm.contains("nhan thuong") ||
             norm.contains("okay") ||
             norm.contains("dong y")
+    }
+
+    // --- Quest / Achievement / Season Challenge / Gem Box helpers ---
+
+    /**
+     * Strictly matches FREE claim buttons ("Nhận thưởng", "Nhận", "Claim", "Claim reward")
+     * while rejecting paid store offers, Gold Pass activation, already-claimed labels, or Gem purchases.
+     */
+    fun isClaimRewardButtonText(raw: String): Boolean {
+        val norm = normalizeForMatch(raw)
+        if (norm.isBlank() || norm.length > 26) return false
+        if (raw.contains("₫") || raw.contains("$") || raw.contains("€") || raw.contains("£")) return false
+        if (norm.contains("da nhan") ||
+            norm.contains("claimed") ||
+            norm.contains("ve vang") ||
+            norm.contains("gold pass") ||
+            norm.contains("kich hoat") ||
+            norm.contains("activate") ||
+            norm.contains("mo khoa") ||
+            norm.contains("unlock") ||
+            norm.contains("mua") ||
+            norm.contains("buy") ||
+            norm.contains("vnd") ||
+            norm.contains("usd") ||
+            norm.contains("ngoc") ||
+            norm.contains("gem")
+        ) {
+            return false
+        }
+        return norm == "nhan" ||
+            norm == "nhan thuong" ||
+            norm == "nhan ngay" ||
+            norm == "claim" ||
+            norm == "claim reward" ||
+            norm == "collect" ||
+            norm == "thu thap" ||
+            norm.startsWith("nhan thuong") ||
+            norm.startsWith("claim reward")
+    }
+
+    fun isRewardsTabText(raw: String): Boolean {
+        val norm = normalizeForMatch(raw)
+        return norm == "phan thuong" ||
+            norm == "rewards" ||
+            norm.contains("phan thuong") ||
+            norm.contains("rewards")
+    }
+
+    fun isGemBoxLabelText(raw: String): Boolean {
+        val norm = normalizeForMatch(raw)
+        return norm.contains("hop ngoc") || norm.contains("gem box")
+    }
+
+    fun isRemoveObstacleButtonText(raw: String): Boolean {
+        val norm = normalizeForMatch(raw)
+        return norm == "loai bo" ||
+            norm == "remove" ||
+            norm.startsWith("loai bo") ||
+            norm.startsWith("remove")
+    }
+
+    /**
+     * Detects Clash of Clans's "Storage full -> Sell / Convert overflow reward for X Gems?" popup
+     * while strictly rejecting "Not enough resources / Buy more Gems" prompts.
+     */
+    fun isConvertOverflowToGemsDialog(raw: String): Boolean {
+        val norm = normalizeForMatch(raw)
+        if (norm.contains("mua") || norm.contains("buy") || norm.contains("khong du") || norm.contains("not enough")) {
+            return false
+        }
+        val mentionsOverflowOrSell = norm.contains("ban lay") ||
+            norm.contains("doi thanh") ||
+            norm.contains("chuyen doi") ||
+            norm.contains("day kho") ||
+            norm.contains("kho day") ||
+            norm.contains("sell for") ||
+            norm.contains("storage full") ||
+            norm.contains("convert")
+        val mentionsGems = norm.contains("ngoc") || norm.contains("gem")
+        return mentionsOverflowOrSell && mentionsGems
+    }
+
+    /**
+     * Locates all safe, FREE, green-background Claim buttons ("Nhận thưởng" / "Nhận" / "Claim")
+     * inside an Achievements or Season Rewards screen and estimates nearby Gem reward amounts (5..2000).
+     */
+    fun findSafeClaimButtons(
+        lines: List<OcrTextLine>,
+        isGreenButton: (OcrTextLine) -> Boolean = { true },
+    ): List<SafeClaimButton> {
+        if (lines.isEmpty()) return emptyList()
+        val result = mutableListOf<SafeClaimButton>()
+
+        for (line in lines.sortedBy { it.bounds.centerY }) {
+            // Ignore top header bar & extreme screen edges
+            if (line.bounds.centerY !in 0.16f..0.92f) continue
+            if (!isClaimRewardButtonText(line.text)) continue
+            if (!isGreenButton(line)) continue
+
+            // Safety: skip if any paid/Gold Pass keyword sits right next to this exact button
+            val nearbyRisk = lines.any { other ->
+                other !== line &&
+                    abs(other.bounds.centerY - line.bounds.centerY) <= 0.055f &&
+                    abs(other.bounds.centerX - line.bounds.centerX) <= 0.22f &&
+                    (other.text.contains("₫") ||
+                        other.text.contains("$") ||
+                        normalizeForMatch(other.text).let { n ->
+                            n.contains("ve vang") || n.contains("gold pass") || n.contains("kich hoat") || n.contains("activate")
+                        })
+            }
+            if (nearbyRisk) continue
+
+            // Estimate Gem amount displayed near the button (e.g. 5, 10, 20, 50, 100, 250, 500, 1000, 2000)
+            val gemNum = lines
+                .filter { other ->
+                    other !== line &&
+                        abs(other.bounds.centerY - line.bounds.centerY) <= 0.055f &&
+                        !other.text.contains("/") &&
+                        !other.text.contains("%") &&
+                        other.text.count { it.isLetter() } <= 2
+                }
+                .mapNotNull { parseResourceNumber(it.text) }
+                .firstOrNull { it in 5L..2_000L }
+                ?.toInt() ?: 0
+
+            val dup = result.any { abs(it.tapPoint.x - line.center.x) < 0.06f && abs(it.tapPoint.y - line.center.y) < 0.04f }
+            if (!dup) {
+                result.add(
+                    SafeClaimButton(
+                        label = line.text.trim(),
+                        tapPoint = line.center,
+                        estimatedGems = gemNum,
+                    ),
+                )
+            }
+        }
+        return result
     }
 }
