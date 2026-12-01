@@ -240,8 +240,9 @@ class BotOrchestrator(
                 val fillInfo = "Vàng ${fill.goldPercent}% | Dầu ${fill.elixirPercent}%"
                 when (homeCfg.fullStorageAction) {
                     FullStorageAction.STOP_BOT -> {
-                        val msg = "Kho tài nguyên đã đầy ($fillInfo) — Đã tự dừng Auto Farm!"
+                        val msg = "Kho tài nguyên đã đầy ($fillInfo) — Tự dừng theo cài đặt"
                         BotStateStore.log(msg, LogLevel.SUCCESS)
+                        BotStateStore.recordStopReason(msg, isError = false)
                         BotStateStore.updateRuntime {
                             it.copy(status = BotRunStatus.STOPPED, currentAction = msg)
                         }

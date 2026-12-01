@@ -494,7 +494,11 @@ class FloatingHudManager(
 
                 statusBadge?.setTextColor(color)
                 statusBadge?.text = "● ${snap.status.label}"
-                actionLabel?.text = snap.currentAction
+                actionLabel?.text = if (!isRunning && snap.lastStopReason.isNotBlank()) {
+                    "Lý do: ${snap.lastStopReason}"
+                } else {
+                    snap.currentAction
+                }
                 val s = snap.stats
                 statsLabel?.text = "Trận:${s.attacksCompleted} BB:${s.builderBaseAttacks} Next:${s.basesSkipped} Nâng:${s.buildingsUpgraded}/${s.wallsUpgraded}T"
                 runPauseBtn?.text = when (snap.status) {

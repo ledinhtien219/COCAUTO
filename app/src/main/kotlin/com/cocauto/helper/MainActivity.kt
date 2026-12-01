@@ -349,7 +349,7 @@ class MainActivity : ComponentActivity() {
                             viewModel.updateConfig { it.copy(runMode = mode) }
                         },
                         onStartOrToggle = { handleStartOrToggle(permSummary) },
-                        onStop = { BotForegroundService.stopBot(this@MainActivity) },
+                        onStop = { BotForegroundService.stopBot(this@MainActivity, "Bạn đã bấm nút Dừng trong ứng dụng") },
                         onToggleFloatingIcon = { toggleFloatingIconOverlay() },
                         onOpenCalibrationInGame = { openCalibrationOverGame() },
                         onTestBridge = {

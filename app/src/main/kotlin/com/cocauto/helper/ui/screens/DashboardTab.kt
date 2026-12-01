@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Cable
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonChecked
@@ -212,20 +213,70 @@ fun DashboardTab(
             else -> Unit
         }
 
-        // 1. HERO CONTROL CENTER FIRST — instant 1-tap access without scrolling!
+        // 1. HERO CONTROL CENTER FIRST — instant 1-tap access + clear stop-reason callout!
         val statusColor = when {
             isRunning -> ClashEmerald
             isPaused -> ClashGold
+            runtime.lastStopIsError -> ClashCrimson
             else -> ClashSky
+        }
+        val headerSubtitle = when {
+            isRunning -> runtime.currentAction
+            runtime.lastStopReason.isNotBlank() -> runtime.lastStopReason
+            else -> "Chờ lệnh — bấm Bắt đầu Auto hoặc nút nổi ▶ BẬT"
         }
         SectionCard(
             title = "Điều khiển nhanh",
-            subtitle = runtime.currentAction,
+            subtitle = headerSubtitle,
             icon = Icons.Default.SportsEsports,
             accentColor = ClashGold,
             badgeText = runtime.status.label,
             badgeColor = statusColor,
         ) {
+            // Explicit Stop / Pause Reason Callout Banner so user ALWAYS knows WHY the bot stopped!
+            if (!isRunning && runtime.lastStopReason.isNotBlank()) {
+                val reasonColor = when {
+                    runtime.lastStopIsError -> ClashCrimson
+                    isPaused -> ClashGold
+                    else -> ClashSky
+                }
+                val reasonBg = when {
+                    runtime.lastStopIsError -> Color(0xFF2B1214)
+                    isPaused -> Color(0xFF28200C)
+                    else -> Color(0xFF0E2130)
+                }
+                Card(
+                    shape = RoundedCornerShape(10.dp),
+                    colors = CardDefaults.cardColors(containerColor = reasonBg),
+                    border = BorderStroke(1.dp, reasonColor.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = if (runtime.lastStopIsError) Icons.Default.Warning else Icons.Default.Info,
+                            contentDescription = null,
+                            tint = reasonColor,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (isPaused) {
+                                "Tạm dừng: ${runtime.lastStopReason}"
+                            } else {
+                                "Lý do dừng: ${runtime.lastStopReason}"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = reasonColor,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
             // Compact live status strip (wraps neatly without truncating on any font scale!)
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),

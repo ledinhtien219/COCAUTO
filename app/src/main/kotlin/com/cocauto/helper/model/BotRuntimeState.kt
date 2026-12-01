@@ -133,7 +133,9 @@ data class SessionStats(
 data class BotRuntimeSnapshot(
     val status: BotRunStatus = BotRunStatus.STOPPED,
     val screenState: GameScreenState = GameScreenState.UNKNOWN,
-    val currentAction: String = "Sẵn sàng",
+    val currentAction: String = "Sẵn sàng — bấm Bắt đầu Auto để chạy",
+    val lastStopReason: String = "",
+    val lastStopIsError: Boolean = false,
     val foregroundPackage: String = "",
     val bridgeConnected: Boolean = false,
     val bridgeStatusText: String = "Đang chờ tự động kết nối ADB...",
@@ -224,6 +226,24 @@ object BotStateStore {
                 currentAction = action,
                 screenState = screenState ?: current.screenState,
             )
+        }
+    }
+
+    fun recordStopReason(reason: String, isError: Boolean = false) {
+        val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        val formatted = "[$time] $reason"
+        _runtime.update { current ->
+            current.copy(
+                lastStopReason = formatted,
+                lastStopIsError = isError,
+                currentAction = reason,
+            )
+        }
+    }
+
+    fun clearStopReason() {
+        _runtime.update { current ->
+            current.copy(lastStopReason = "", lastStopIsError = false)
         }
     }
 

@@ -94,7 +94,7 @@ class BotForegroundService : Service() {
             windowManager = windowManager,
             overlayWindowType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             onToggleRunPause = { toggleRunOrPause(this) },
-            onStopBot = { stopBot(this) },
+            onStopBot = { stopBot(this, "Bạn đã bấm nút ⏹ TẮT trên màn hình") },
             onToggleCalibration = { toggleCalibrationOverlayInternal(autoDetect = false) },
             onOpenApp = { openMainApp() },
         )
@@ -177,14 +177,17 @@ class BotForegroundService : Service() {
             ACTION_TOGGLE_RUN_PAUSE -> {
                 when (BotStateStore.runtime.value.status) {
                     BotRunStatus.RUNNING, BotRunStatus.WAITING_GAME -> {
+                        val pauseMsg = "Tạm dừng theo lệnh của bạn"
+                        BotStateStore.recordStopReason(pauseMsg, isError = false)
                         BotStateStore.updateRuntime {
-                            it.copy(status = BotRunStatus.PAUSED, currentAction = "Đã tạm dừng")
+                            it.copy(status = BotRunStatus.PAUSED, currentAction = pauseMsg)
                         }
                         BotStateStore.log("Đã tạm dừng auto.", LogLevel.WARN)
                         updateNotification("Auto đang tạm dừng")
                     }
 
                     BotRunStatus.PAUSED -> {
+                        BotStateStore.clearStopReason()
                         BotStateStore.updateRuntime {
                             it.copy(status = BotRunStatus.RUNNING, currentAction = "Đang tiếp tục...")
                         }
@@ -199,7 +202,10 @@ class BotForegroundService : Service() {
             }
 
             ACTION_STOP_BOT -> {
-                stopBotLoop()
+                val reason = intent.getStringExtra(EXTRA_STOP_REASON)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "Bạn đã bấm nút Dừng"
+                stopBotLoop(reason = reason, isError = false)
             }
 
             ACTION_SHUTDOWN_SERVICE -> {
@@ -212,7 +218,7 @@ class BotForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        stopBotLoop()
+        stopBotLoop(reason = "Dịch vụ nền bị hệ thống đóng", isError = false)
         bridgeManager.disconnectAll()
         captureManager.stop()
         ocrEngine.close()
@@ -294,11 +300,15 @@ class BotForegroundService : Service() {
         val backendMode = BotStateStore.config.value.bridge.mode
         if (backendMode == ControlBackendMode.ACCESSIBILITY_LEGACY) {
             if (CocAccessibilityService.instance == null) {
-                BotStateStore.log("Chế độ Trợ năng: Chưa bật Dịch vụ Trợ năng.", LogLevel.ERROR)
+                val reason = "Chưa bật Dịch vụ Trợ năng (chế độ Trợ năng cũ)"
+                BotStateStore.log(reason, LogLevel.ERROR)
+                BotStateStore.recordStopReason(reason, isError = true)
                 return
             }
             if (!captureManager.isReady && !canUseAccessibilityCapture()) {
-                BotStateStore.log("Chưa cấp quyền chụp màn hình.", LogLevel.ERROR)
+                val reason = "Chưa cấp quyền chụp màn hình"
+                BotStateStore.log(reason, LogLevel.ERROR)
+                BotStateStore.recordStopReason(reason, isError = true)
                 return
             }
         }
@@ -306,6 +316,7 @@ class BotForegroundService : Service() {
 
         acquireWakeLockIfNeeded()
         showBestFloatingHud()
+        BotStateStore.clearStopReason()
         BotStateStore.markSessionStarted()
         BotStateStore.updateRuntime {
             it.copy(status = BotRunStatus.RUNNING, currentAction = "Đang kết nối ${backendMode.label}...")
@@ -326,34 +337,51 @@ class BotForegroundService : Service() {
                 if (backendMode != ControlBackendMode.ACCESSIBILITY_LEGACY) {
                     val check = bridgeManager.autoConnect(reason = "bắt đầu auto", forceReconnect = false)
                     if (check.isFailure) {
-                        BotStateStore.log(
-                            "Không kết nối được ${backendMode.label}: ${check.exceptionOrNull()?.message}",
-                            LogLevel.ERROR,
-                        )
+                        val reason = "Không kết nối được ${backendMode.label}: ${check.exceptionOrNull()?.message ?: "mất cầu nối ADB"}"
+                        BotStateStore.log(reason, LogLevel.ERROR)
+                        BotStateStore.recordStopReason(reason, isError = true)
                         return@launch
                     }
                 }
                 orchestrator.runMainLoop(execCtx)
             } catch (_: CancellationException) {
+                if (BotStateStore.runtime.value.lastStopReason.isBlank()) {
+                    BotStateStore.recordStopReason("Đã dừng vòng lặp auto", isError = false)
+                }
                 BotStateStore.log("Đã dừng vòng lặp auto.", LogLevel.INFO)
+            } catch (e: Throwable) {
+                val reason = "Lỗi đột ngột trong vòng lặp: ${e.message ?: e::class.java.simpleName}"
+                BotStateStore.log(reason, LogLevel.ERROR)
+                BotStateStore.recordStopReason(reason, isError = true)
             } finally {
                 releaseWakeLock()
+                val preservedAction = BotStateStore.runtime.value.lastStopReason
+                    .ifBlank { "Đã dừng" }
                 BotStateStore.updateRuntime {
-                    it.copy(status = BotRunStatus.STOPPED, currentAction = "Đã dừng")
+                    it.copy(status = BotRunStatus.STOPPED, currentAction = preservedAction)
                 }
-                updateNotification("CoC Auto đang chờ lệnh")
+                updateNotification("Đã dừng • $preservedAction")
             }
         }
     }
 
-    private fun stopBotLoop() {
+    private fun stopBotLoop(
+        reason: String = "Bạn đã bấm nút Dừng",
+        isError: Boolean = false,
+    ) {
+        val wasRunningOrPaused = botJob?.isActive == true ||
+            BotStateStore.runtime.value.status != BotRunStatus.STOPPED
+        if (wasRunningOrPaused || BotStateStore.runtime.value.lastStopReason.isBlank()) {
+            BotStateStore.recordStopReason(reason, isError = isError)
+        }
         botJob?.cancel()
         botJob = null
         releaseWakeLock()
+        val displayReason = BotStateStore.runtime.value.lastStopReason.ifBlank { reason }
         BotStateStore.updateRuntime {
-            it.copy(status = BotRunStatus.STOPPED, currentAction = "Đã dừng")
+            it.copy(status = BotRunStatus.STOPPED, currentAction = displayReason)
         }
-        updateNotification("CoC Auto đã dừng")
+        updateNotification("Đã dừng • $displayReason")
     }
 
     private fun stopSelfSafely() {
@@ -505,7 +533,9 @@ class BotForegroundService : Service() {
         val stopIntent = PendingIntent.getService(
             this,
             2,
-            Intent(this, BotForegroundService::class.java).setAction(ACTION_STOP_BOT),
+            Intent(this, BotForegroundService::class.java)
+                .setAction(ACTION_STOP_BOT)
+                .putExtra(EXTRA_STOP_REASON, "Bạn đã bấm Dừng hẳn từ thanh thông báo"),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
@@ -549,6 +579,7 @@ class BotForegroundService : Service() {
         const val EXTRA_AUTO_START_BOT = "extra_auto_start_bot"
         const val EXTRA_SHOW_HUD = "extra_show_hud"
         const val EXTRA_OPEN_CALIBRATION = "extra_open_calibration"
+        const val EXTRA_STOP_REASON = "extra_stop_reason"
 
         @Volatile
         private var instance: BotForegroundService? = null
@@ -624,9 +655,10 @@ class BotForegroundService : Service() {
             context.startService(intent)
         }
 
-        fun stopBot(context: Context) {
+        fun stopBot(context: Context, reason: String = "Bạn đã bấm nút Dừng trong ứng dụng") {
             val intent = Intent(context, BotForegroundService::class.java).apply {
                 action = ACTION_STOP_BOT
+                putExtra(EXTRA_STOP_REASON, reason)
             }
             context.startService(intent)
         }
