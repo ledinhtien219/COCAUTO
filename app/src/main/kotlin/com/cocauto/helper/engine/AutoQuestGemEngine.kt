@@ -86,8 +86,16 @@ class AutoQuestGemEngine {
         var totalGems = 0
         var lastSignature = ""
 
-        // Scroll down to Achievements section and scan up to 6 pages
-        for (page in 0..5) {
+        // Page 0 of "Hồ sơ của tôi" is always the player header/troops — swipe down once immediately to reach Achievements!
+        ctx.swipe(
+            from = NormPoint(0.50f, 0.80f),
+            to = NormPoint(0.50f, 0.24f),
+            durationMs = 320L,
+        )
+        ctx.sleep(420L)
+
+        // Scan up to 5 pages of Thành tích Làng Chính & Căn cứ Thợ xây
+        for (page in 0..4) {
             ctx.ensureRunning()
             val scanResult = ctx.withFrame { frame ->
                 val ocr = ctx.ocrEngine.recognizeRoi(frame, modalContentRoi, enhance = true)
@@ -117,24 +125,26 @@ class AutoQuestGemEngine {
                 }
             }
 
-            if (page > 1 && sig.isNotBlank() && sig == lastSignature) {
+            if (page > 0 && sig.isNotBlank() && sig == lastSignature) {
                 break
             }
             lastSignature = sig
 
-            if (page < 5) {
+            if (page < 4) {
                 ctx.swipe(
-                    from = NormPoint(0.52f, 0.80f),
-                    to = NormPoint(0.52f, 0.28f),
+                    from = NormPoint(0.50f, 0.80f),
+                    to = NormPoint(0.50f, 0.26f),
                     durationMs = 340L,
                 )
-                ctx.sleep(420L)
+                ctx.sleep(400L)
             }
         }
 
         if (totalClaimed > 0) {
             val suffix = if (totalGems > 0) " (~+$totalGems Gem)" else ""
             BotStateStore.log("Hoàn tất nhận $totalClaimed mốc Thành tích$suffix!", LogLevel.SUCCESS)
+        } else {
+            BotStateStore.log("Đã quét Thành tích — chưa có mốc Gem mới cần nhận.", LogLevel.INFO)
         }
         closeModalSafely(ctx)
     }
@@ -211,6 +221,8 @@ class AutoQuestGemEngine {
         if (totalClaimed > 0) {
             val suffix = if (totalGems > 0) " (+$totalGems Gem)" else ""
             BotStateStore.log("Đã nhận $totalClaimed phần thưởng Thử thách Mùa$suffix!", LogLevel.SUCCESS)
+        } else {
+            BotStateStore.log("Đã kiểm tra Thử thách Mùa — chưa có phần thưởng miễn phí mới.", LogLevel.INFO)
         }
         closeModalSafely(ctx)
     }
@@ -319,10 +331,10 @@ class AutoQuestGemEngine {
 
     private suspend fun closeModalSafely(ctx: BotExecutionContext) {
         val cal = ctx.calibration
-        ctx.tap(cal.modalCloseButton, delayAfter = false)
+        val redX = ctx.withFrame { frame -> ImageAnalyzer.findRedCloseButton(frame) }
+        ctx.tap(redX ?: cal.modalCloseButton, delayAfter = false)
         ctx.sleep(420L)
-        // Second gentle tap in case a sub-modal was open
         ctx.tap(cal.dismissAreaPoint, delayAfter = false)
-        ctx.sleep(300L)
+        ctx.sleep(280L)
     }
 }

@@ -304,28 +304,34 @@ object ImageAnalyzer {
         if (frame.isRecycled || frame.width < 120 || frame.height < 80) return emptyList()
 
         val hsv = FloatArray(3)
-        val scanLeft = (frame.width * 0.14f).toInt()
+        val scanLeft = (frame.width * 0.10f).toInt()
         val scanRight = (frame.width * 0.86f).toInt()
-        val scanTop = (frame.height * 0.16f).toInt()
+        val scanTop = (frame.height * 0.07f).toInt()
         val scanBottom = (frame.height * 0.80f).toInt()
         val step = (frame.width / 110).coerceIn(8, 22)
 
         val rawHits = mutableListOf<NormPoint>()
         var y = scanTop
         while (y < scanBottom) {
+            val ny = y.toFloat() / frame.height
             var x = scanLeft
             while (x < scanRight) {
-                Color.colorToHSV(frame.getPixel(x, y), hsv)
-                val h = hsv[0]
-                val s = hsv[1]
-                val v = hsv[2]
-                val isGoldCoin = h in 40f..58f && s >= 0.65f && v >= 0.78f
-                val isElixirDrop = h in 285f..330f && s >= 0.58f && v >= 0.62f
-                val isGemMineCrystal = h in 118f..155f && s >= 0.62f && v >= 0.65f
-                if (isGoldCoin || isElixirDrop || isGemMineCrystal) {
-                    // Confirm nearby bright bubble ring pixel (characteristic white/cream outline of CoC collector icon)
-                    if (hasBrightBubbleHalo(frame, x, y, step)) {
-                        rawHits.add(NormPoint(x.toFloat() / frame.width, y.toFloat() / frame.height))
+                val nx = x.toFloat() / frame.width
+                // Exclude top-left XP/profile badge and top-right resource bars
+                val inTopHud = (nx < 0.25f && ny < 0.22f) || (nx > 0.72f && ny < 0.26f)
+                if (!inTopHud) {
+                    Color.colorToHSV(frame.getPixel(x, y), hsv)
+                    val h = hsv[0]
+                    val s = hsv[1]
+                    val v = hsv[2]
+                    val isGoldCoin = h in 40f..58f && s >= 0.65f && v >= 0.78f
+                    val isElixirDrop = h in 285f..330f && s >= 0.58f && v >= 0.62f
+                    val isGemMineCrystal = h in 78f..155f && s >= 0.48f && v >= 0.62f
+                    if (isGoldCoin || isElixirDrop || isGemMineCrystal) {
+                        // Confirm nearby bright bubble ring pixel (characteristic white/cream outline of CoC collector icon)
+                        if (hasBrightBubbleHalo(frame, x, y, step)) {
+                            rawHits.add(NormPoint(nx, ny))
+                        }
                     }
                 }
                 x += step
@@ -365,6 +371,53 @@ object ImageAnalyzer {
             }
         }
         return brightRingHits >= 2
+    }
+
+    /**
+     * Dynamically locates Clash of Clans's bright crimson square close "X" button in the upper-right
+     * area across Profile (x~0.806), Events (x~0.766), Season Pass (x~0.923), and Builder Sidebar (x~0.940).
+     */
+    fun findRedCloseButton(frame: Bitmap): NormPoint? {
+        if (frame.isRecycled || frame.width < 120 || frame.height < 80) return null
+        val hsv = FloatArray(3)
+        val left = (frame.width * 0.72f).toInt()
+        val right = (frame.width * 0.97f).toInt()
+        val top = (frame.height * 0.02f).toInt()
+        val bottom = (frame.height * 0.16f).toInt()
+        val step = (frame.width / 160).coerceIn(6, 16)
+
+        val redHits = mutableListOf<Pair<Int, Int>>()
+        var y = top
+        while (y < bottom) {
+            var x = left
+            while (x < right) {
+                Color.colorToHSV(frame.getPixel(x, y), hsv)
+                val h = hsv[0]
+                val s = hsv[1]
+                val v = hsv[2]
+                if ((h <= 10f || h >= 350f) && s >= 0.68f && v >= 0.68f) {
+                    redHits.add(x to y)
+                }
+                x += step
+            }
+            y += step
+        }
+        if (redHits.size < 4) return null
+
+        val radius = frame.width * 0.028
+        var bestCluster: List<Pair<Int, Int>> = emptyList()
+        for (pt in redHits) {
+            val neighbors = redHits.filter { other ->
+                hypot((other.first - pt.first).toDouble(), (other.second - pt.second).toDouble()) <= radius
+            }
+            if (neighbors.size > bestCluster.size) {
+                bestCluster = neighbors
+            }
+        }
+        if (bestCluster.size < 4) return null
+        val cx = bestCluster.map { it.first }.average().toFloat() / frame.width
+        val cy = bestCluster.map { it.second }.average().toFloat() / frame.height
+        return NormPoint(cx.coerceIn(0.72f, 0.96f), cy.coerceIn(0.03f, 0.15f))
     }
 
     /**

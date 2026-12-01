@@ -1046,15 +1046,18 @@ object ResourceParser {
             }
             if (nearbyRisk) continue
 
-            // Estimate Gem amount displayed near the button (e.g. 5, 10, 20, 50, 100, 250, 500, 1000, 2000)
+            // Estimate Gem amount displayed near the button: in CoC Achievements, XP sits to the LEFT
+            // and the Gem reward (5..2000) is always the RIGHTMOST number immediately left of "Nhận thưởng"!
             val gemNum = lines
                 .filter { other ->
                     other !== line &&
                         abs(other.bounds.centerY - line.bounds.centerY) <= 0.055f &&
+                        other.bounds.centerX < line.bounds.left + 0.02f &&
                         !other.text.contains("/") &&
                         !other.text.contains("%") &&
                         other.text.count { it.isLetter() } <= 2
                 }
+                .sortedByDescending { it.bounds.centerX }
                 .mapNotNull { parseResourceNumber(it.text) }
                 .firstOrNull { it in 5L..2_000L }
                 ?.toInt() ?: 0

@@ -396,9 +396,11 @@ class ResourceParserTest {
         assertFalse(ResourceParser.isClaimRewardButtonText("500 Ngọc"))
 
         val profileLines = listOf(
-            OcrTextLine("Kẻ cướp vàng", NormRect(0.14f, 0.36f, 0.36f, 0.40f)),
-            OcrTextLine("250", NormRect(0.62f, 0.36f, 0.69f, 0.40f)),
-            OcrTextLine("Nhận thưởng", NormRect(0.72f, 0.36f, 0.86f, 0.40f)),
+            OcrTextLine("Kẻ cướp vàng", NormRect(0.26f, 0.36f, 0.48f, 0.40f)),
+            OcrTextLine("1000", NormRect(0.57f, 0.36f, 0.62f, 0.40f)), // XP to the left (must NOT be picked!)
+            OcrTextLine("250", NormRect(0.64f, 0.36f, 0.68f, 0.40f)), // Gem reward to the right (MUST be picked!)
+            OcrTextLine("Nhận thưởng", NormRect(0.71f, 0.36f, 0.81f, 0.40f)),
+            OcrTextLine("219.000 ₫", NormRect(0.08f, 0.64f, 0.22f, 0.70f)),
             OcrTextLine("Kích hoạt Vé Vàng", NormRect(0.55f, 0.52f, 0.72f, 0.56f)),
             OcrTextLine("Nhận", NormRect(0.74f, 0.52f, 0.84f, 0.56f)),
         )
