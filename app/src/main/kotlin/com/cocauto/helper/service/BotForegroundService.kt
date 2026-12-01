@@ -510,7 +510,7 @@ class BotForegroundService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_coc_auto)
             .setContentTitle("CoC Auto Helper (ADB)")
             .setContentText(statusText)
             .setOngoing(true)
