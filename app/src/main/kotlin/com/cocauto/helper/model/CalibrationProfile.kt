@@ -73,7 +73,7 @@ data class CalibrationProfile(
     val labShortcutPoint: NormPoint = NormPoint(0.935f, 0.765f),
     val labMenuRoi: NormRect = NormRect(0.180f, 0.220f, 0.820f, 0.780f),
     val labStartButton: NormPoint = NormPoint(0.700f, 0.790f),
-    val dismissAreaPoint: NormPoint = NormPoint(0.030f, 0.450f),
+    val dismissAreaPoint: NormPoint = NormPoint(0.240f, 0.045f),
     val profileBadgeButton: NormPoint = NormPoint(0.088f, 0.105f),
     val seasonChallengesButton: NormPoint = NormPoint(0.178f, 0.915f),
     val modalCloseButton: NormPoint = NormPoint(0.935f, 0.075f),
@@ -93,11 +93,11 @@ data class CalibrationProfile(
     // Troop bar (1-based slots 1..12 mapped across this rect)
     val troopBarRoi: NormRect = NormRect(0.085f, 0.840f, 0.915f, 0.975f),
 
-    // Deploy diamond corners (after zoom-out) anchored safely on outer green grass outside the red zone
-    val deployTop: NormPoint = NormPoint(0.500f, 0.085f),
-    val deployRight: NormPoint = NormPoint(0.885f, 0.465f),
+    // Deploy diamond corners (after zoom-out) aligned to real height-scaled isometric green grass on 19.5:9 screens
+    val deployTop: NormPoint = NormPoint(0.500f, 0.095f),
+    val deployRight: NormPoint = NormPoint(0.805f, 0.455f),
     val deployBottom: NormPoint = NormPoint(0.500f, 0.775f),
-    val deployLeft: NormPoint = NormPoint(0.115f, 0.465f),
+    val deployLeft: NormPoint = NormPoint(0.195f, 0.455f),
 
     // Builder Base buttons
     val bbAttackButton: NormPoint = NormPoint(0.075f, 0.875f),
@@ -162,7 +162,7 @@ data class CalibrationProfile(
     }
 
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 7
+        const val CURRENT_SCHEMA_VERSION = 9
 
         fun forScreenDimensions(width: Int, height: Int): CalibrationProfile {
             val landscapeW = maxOf(width, height).coerceAtLeast(1)
@@ -186,8 +186,10 @@ data class CalibrationProfile(
                 enemyLootRoi = NormRect(0.045f, 0.110f, 0.235f, 0.310f),
                 nextBaseButton = NormPoint(0.905f, 0.770f),
                 troopBarRoi = NormRect(0.050f, 0.835f, 0.950f, 0.980f),
-                deployLeft = NormPoint(0.110f, 0.475f),
-                deployRight = NormPoint(0.890f, 0.475f),
+                deployTop = NormPoint(0.500f, 0.095f),
+                deployLeft = NormPoint(0.135f, 0.455f),
+                deployRight = NormPoint(0.865f, 0.455f),
+                deployBottom = NormPoint(0.500f, 0.775f),
             )
 
             AspectPreset.RATIO_20_9 -> CalibrationProfile(
@@ -199,9 +201,9 @@ data class CalibrationProfile(
                 enemyLootRoi = NormRect(0.055f, 0.105f, 0.205f, 0.295f),
                 nextBaseButton = NormPoint(0.885f, 0.715f),
                 troopBarRoi = NormRect(0.110f, 0.840f, 0.890f, 0.975f),
-                deployTop = NormPoint(0.500f, 0.085f),
-                deployLeft = NormPoint(0.105f, 0.465f),
-                deployRight = NormPoint(0.895f, 0.465f),
+                deployTop = NormPoint(0.500f, 0.095f),
+                deployLeft = NormPoint(0.200f, 0.455f),
+                deployRight = NormPoint(0.800f, 0.455f),
                 deployBottom = NormPoint(0.500f, 0.775f),
             )
 

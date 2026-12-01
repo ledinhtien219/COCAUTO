@@ -4,10 +4,15 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.DisplayMetrics
 import android.util.TypedValue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -78,8 +83,16 @@ class FloatingHudManager(
             ).toInt()
         }
 
-        collapsedX = dp(10)
-        collapsedY = dp(120)
+        val (initScreenW, initScreenH) = currentScreenSize()
+        if (initScreenW > initScreenH) {
+            // Landscape (in-game): spawn cleanly at top-center between Profile and Resources
+            collapsedX = ((initScreenW - dp(128)) / 2).coerceAtLeast(dp(120))
+            collapsedY = dp(6)
+        } else {
+            // Portrait (app UI): spawn cleanly below the top app bar
+            collapsedX = dp(12)
+            collapsedY = dp(96)
+        }
 
         val root = FrameLayout(context)
 
@@ -126,6 +139,7 @@ class FloatingHudManager(
                 params = params,
                 touchSlop = touchSlop,
             ) {
+                if (botPassThroughActive) return@attachDragOrClick
                 val status = BotStateStore.runtime.value.status
                 if (status == BotRunStatus.RUNNING || status == BotRunStatus.WAITING_GAME) {
                     onStopBot()
@@ -143,6 +157,7 @@ class FloatingHudManager(
                 params = params,
                 touchSlop = touchSlop,
             ) {
+                if (botPassThroughActive) return@attachDragOrClick
                 setExpanded(true)
             }
         }
@@ -151,6 +166,7 @@ class FloatingHudManager(
             windowManager.addView(root, params)
             rootFrame = root
             layoutParams = params
+            activeInstance = this
             BotStateStore.updateRuntime { it.copy(floatingHudVisible = true) }
             setExpanded(startExpanded)
             startObservingState()
@@ -271,6 +287,7 @@ class FloatingHudManager(
         rootFrame?.let { view ->
             runCatching { windowManager.removeView(view) }
         }
+        if (activeInstance === this) activeInstance = null
         rootFrame = null
         compactPill = null
         compactPowerBtn = null
@@ -540,6 +557,65 @@ class FloatingHudManager(
                 cornerRadius = dp(8).toFloat()
             }
             setOnClickListener { onClick() }
+        }
+    }
+
+    private fun currentBoundsOnScreen(): Rect? {
+        val root = rootFrame ?: return null
+        val params = layoutParams ?: return null
+        if (root.visibility != View.VISIBLE) return null
+        val w = root.width.takeIf { it > 0 } ?: 380
+        val h = root.height.takeIf { it > 0 } ?: 140
+        return Rect(params.x, params.y, params.x + w, params.y + h)
+    }
+
+    private fun applyPassThroughOnMain(passThrough: Boolean) {
+        val root = rootFrame ?: return
+        val params = layoutParams ?: return
+        val newFlags = if (passThrough) {
+            params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        } else {
+            params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        }
+        if (params.flags != newFlags) {
+            params.flags = newFlags
+            runCatching { windowManager.updateViewLayout(root, params) }
+        }
+    }
+
+    companion object {
+        @Volatile
+        private var activeInstance: FloatingHudManager? = null
+
+        @Volatile
+        private var botPassThroughActive: Boolean = false
+
+        private val mainHandler = Handler(Looper.getMainLooper())
+
+        fun overlapsPoint(xPx: Int, yPx: Int, marginPx: Int = 24): Boolean {
+            val rect = activeInstance?.currentBoundsOnScreen() ?: return false
+            return xPx >= rect.left - marginPx &&
+                xPx <= rect.right + marginPx &&
+                yPx >= rect.top - marginPx &&
+                yPx <= rect.bottom + marginPx
+        }
+
+        fun setPassThroughSync(passThrough: Boolean) {
+            botPassThroughActive = passThrough
+            val inst = activeInstance ?: return
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                inst.applyPassThroughOnMain(passThrough)
+                return
+            }
+            val latch = CountDownLatch(1)
+            mainHandler.post {
+                try {
+                    inst.applyPassThroughOnMain(passThrough)
+                } finally {
+                    latch.countDown()
+                }
+            }
+            runCatching { latch.await(80L, TimeUnit.MILLISECONDS) }
         }
     }
 }

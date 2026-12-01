@@ -73,8 +73,8 @@ class HomeFarmEngine {
             ctx.sleep(420L)
         }
 
-        // Single-pass OCR navigation: Battle Hub ("Tìm Trận đấu") -> Army Confirm ("Tấn công!") -> Shield dialog -> Clouds
-        for (step in 1..4) {
+        // Single-pass OCR navigation: Battle Hub (LEFT "Tìm Trận đấu" Normal Farm) -> Army Confirm ("Tấn công!") -> Shield/Confirm popup -> Clouds
+        for (step in 1..6) {
             ctx.ensureRunning()
             val menuResult = ctx.withFrame { frame ->
                 val analysis = ctx.screenDetector.analyzeScreen(
@@ -88,33 +88,47 @@ class HomeFarmEngine {
 
                 // Reuse lines already recognized by single-pass analyzeScreen (ZERO second OCR pass!)
                 val lines = analysis.fullLines
-                val fullText = lines.joinToString(" ") { it.text }
 
-                // 1. Handle Shield Warning confirmation dialog ("Khiên / Shield" -> tap "OK" / "Đồng ý")
+                // 1. Handle Shield Warning OR "Xác nhận tấn công" (Confirm Attack) modal dialogs cleanly!
                 val centerDialogText = lines
-                    .filter { it.bounds.centerX in 0.18f..0.82f && it.bounds.centerY in 0.20f..0.80f }
+                    .filter { it.bounds.centerX in 0.18f..0.82f && it.bounds.centerY in 0.16f..0.80f }
                     .joinToString(" ") { it.text }
-                if (ResourceParser.isShieldWarningDialogText(centerDialogText)) {
+                val normCenter = ResourceParser.normalizeForMatch(centerDialogText)
+                val isConfirmAttackPopup = (
+                    normCenter.contains("xac nhan tan cong") ||
+                        normCenter.contains("confirm attack") ||
+                        (normCenter.contains("san sang") && normCenter.contains("luot tan cong"))
+                    ) && (normCenter.contains("huy") || normCenter.contains("cancel"))
+
+                if (ResourceParser.isShieldWarningDialogText(centerDialogText) || isConfirmAttackPopup) {
                     val confirmBtn = lines
-                        .filter { it.bounds.centerY > 0.48f }
+                        .filter { it.bounds.centerY in 0.50f..0.78f && it.bounds.centerX in 0.45f..0.75f }
                         .firstOrNull {
                             ResourceParser.isConfirmDialogButtonText(it.text) ||
                                 ResourceParser.normalizeForMatch(it.text).contains("tan cong") ||
                                 ResourceParser.normalizeForMatch(it.text).contains("attack")
                         }
-                    return@withFrame Triple(analysis.state, "Xác nhận tắt Khiên", confirmBtn?.center ?: NormPoint(0.585f, 0.635f))
+                    val reason = if (isConfirmAttackPopup) "Xác nhận tấn công!" else "Xác nhận tắt Khiên"
+                    return@withFrame Triple(analysis.state, reason, confirmBtn?.center ?: NormPoint(0.585f, 0.655f))
                 }
 
-                // 2. Find "Tìm Trận đấu" / "Find a Match" or "Tấn công!" directly from fullLines
-                val lowerLines = lines.filter { it.bounds.centerY > 0.44f }
-                val findLine = lowerLines.firstOrNull { line ->
+                // 2. Find LEFTMOST Normal Farm "Tìm Trận đấu" / "Find a Match" (x < 0.46 so we NEVER enter Ranked Battle!),
+                //    or "Tấn công!" on the Army Confirm screen ("Quân đội của tôi").
+                val lowerLines = lines
+                    .filter { it.bounds.centerY > 0.44f }
+                    .sortedBy { it.bounds.centerX }
+                val normalFindMatches = lowerLines.filter { line ->
                     val n = ResourceParser.normalizeForMatch(line.text)
                     n.contains("tim tran") || n.contains("find a match") || n.contains("tim doi thu") || n.contains("find now")
-                } ?: lowerLines.firstOrNull { line ->
-                    ResourceParser.isAttackMenuText(line.text)
-                } ?: lines.firstOrNull { line ->
-                    ResourceParser.isAttackMenuText(line.text)
                 }
+                val findLine = normalFindMatches.firstOrNull { it.bounds.centerX < 0.46f }
+                    ?: normalFindMatches.firstOrNull()
+                    ?: lowerLines.firstOrNull { line ->
+                        ResourceParser.isAttackMenuText(line.text)
+                    }
+                    ?: lines.sortedBy { it.bounds.centerX }.firstOrNull { line ->
+                        ResourceParser.isAttackMenuText(line.text)
+                    }
 
                 // On Army Confirm ("Quân đội của tôi") screen, abort ONLY if army is literally empty (0/N)!
                 val isArmyConfirmStep = findLine != null && (
@@ -151,15 +165,18 @@ class HomeFarmEngine {
                 ctx.tap(tapPt, delayAfter = false)
                 val normLabel = ResourceParser.normalizeForMatch(label)
                 if (normLabel.contains("tan cong") || normLabel == "attack!") {
-                    // Tapping final "Tấn công!" enters matchmaking immediately — don't waste another menu loop!
-                    ctx.sleep(650L)
-                    break
+                    // Wait slightly longer after "Tấn công!" to enter clouds OR catch a Shield/Confirm popup on next step!
+                    ctx.sleep(720L)
+                } else {
+                    ctx.sleep(580L)
                 }
-                ctx.sleep(480L)
             } else if (step == 1) {
                 BotStateStore.setAction("Bấm Tìm trận (tọa độ chuẩn)", GameScreenState.ATTACK_MENU)
                 ctx.tap(ctx.calibration.findMatchButton, delayAfter = false)
-                ctx.sleep(480L)
+                ctx.sleep(620L)
+            } else if (step <= 4) {
+                // Wait cleanly while Army Confirm ("Quân đội của tôi") or clouds transition finishes
+                ctx.sleep(520L)
             } else {
                 break
             }

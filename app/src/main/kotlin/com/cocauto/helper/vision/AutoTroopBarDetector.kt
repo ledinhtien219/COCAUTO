@@ -7,22 +7,34 @@ import com.cocauto.helper.model.NormPoint
 import com.cocauto.helper.model.NormRect
 import kotlin.math.abs
 
+enum class CardKind {
+    TROOP,
+    HERO,
+    SPELL,
+}
+
+enum class SpellStyle {
+    CORE_OFFENSIVE, // Lightning, Freeze, Earthquake, Poison, Bat, Skeleton -> drop on inner defenses/core
+    TROOP_SUPPORT,  // Heal, Rage, Jump, Haste -> wait for troops to enter walls, drop on fighting troops
+}
+
 data class DetectedTroopCard(
     val tapPoint: NormPoint,
     val count: Int,
     val isVisualFallback: Boolean = false,
     val rawLabel: String = "",
+    val kind: CardKind = if (isVisualFallback) CardKind.HERO else CardKind.TROOP,
+    val spellStyle: SpellStyle = SpellStyle.CORE_OFFENSIVE,
 )
 
 /**
- * Automatically detects every available troop, spell, and hero card on the live Clash of Clans
- * battle troop bar (bottom strip) without relying on hardcoded 10-slot spacing.
- *
- * Strategy:
- * 1. Enhanced OCR scans the bottom troop dock for real quantity badges ("x30", "x12", "×8", "x1")
- *    giving exact tap coordinates + real unit count for each available card.
- * 2. Visual framed-card segmentation scans the bar horizontally for colorful active cards
- *    (catching Heroes that have no "xN" quantity badge, or any troop badge missed by OCR).
+ * Automatically detects and classifies every available Troop, Hero, and Spell card on the live
+ * Clash of Clans battle bar (bottom strip):
+ * 1. Enhanced OCR extracts quantity badges ("x40", "x12", "×2", "x1") for exact tap coordinates + counts.
+ * 2. Visual framed-card segmentation detects Hero cards (which have NO "xN" badge).
+ * 3. Card classification separates Troops (sky-blue header) vs Heroes (no xN badge) vs Spells
+ *    (purple/violet header AND/OR positioned to the right of Heroes in CoC's fixed dock order),
+ *    and distinguishes Core Offensive spells from Troop Support spells by potion color!
  */
 object AutoTroopBarDetector {
 
@@ -39,7 +51,6 @@ object AutoTroopBarDetector {
         val rawCards = mutableListOf<DetectedTroopCard>()
 
         for (line in lines) {
-            // Quantity badges ("x30", "x8") appear along the upper/middle portion of troop cards
             if (line.bounds.centerY < barRoi.top - 0.02f || line.bounds.centerY > barRoi.bottom) continue
 
             val matches = countBadgeRegex.findAll(line.text).toList()
@@ -50,15 +61,16 @@ object AutoTroopBarDetector {
                     val count = parseCountDigits(m.groupValues[1]) ?: continue
                     if (count !in 1..400) continue
                     val midFrac = ((m.range.first + m.range.last + 1) * 0.5f / totalChars).coerceIn(0.05f, 0.95f)
-                    val cx = (line.bounds.left + lineW * midFrac).coerceIn(0.04f, 0.96f)
-                    // Tap safely in the center of the card right below its "xN" count label
-                    val cy = (line.bounds.bottom + 0.048f).coerceIn(0.875f, 0.945f)
+                    // Quantity badges ("x8", "x2") sit in the top-right corner of each card; shift left by 0.013f to true card center!
+                    val cx = (line.bounds.left + lineW * midFrac - 0.013f).coerceIn(0.04f, 0.96f)
+                    val cy = (line.bounds.bottom + 0.052f).coerceIn(0.885f, 0.940f)
                     rawCards.add(
                         DetectedTroopCard(
                             tapPoint = NormPoint(cx, cy),
                             count = count,
                             isVisualFallback = false,
                             rawLabel = m.value.trim(),
+                            kind = CardKind.TROOP,
                         ),
                     )
                 }
@@ -69,14 +81,15 @@ object AutoTroopBarDetector {
             if (trailing != null) {
                 val count = parseCountDigits(trailing.groupValues[1])
                 if (count != null && count in 1..400) {
-                    val cx = line.bounds.centerX.coerceIn(0.04f, 0.96f)
-                    val cy = (line.bounds.bottom + 0.048f).coerceIn(0.875f, 0.945f)
+                    val cx = (line.bounds.centerX - 0.013f).coerceIn(0.04f, 0.96f)
+                    val cy = (line.bounds.bottom + 0.052f).coerceIn(0.885f, 0.940f)
                     rawCards.add(
                         DetectedTroopCard(
                             tapPoint = NormPoint(cx, cy),
                             count = count,
                             isVisualFallback = false,
                             rawLabel = line.text.trim(),
+                            kind = CardKind.TROOP,
                         ),
                     )
                 }
@@ -87,7 +100,88 @@ object AutoTroopBarDetector {
     }
 
     /**
-     * Full live detection combining OCR quantity badges + visual active-card fallback (for Heroes / missed OCR).
+     * Pure Kotlin card classifier combining visual header colors with Clash of Clans's guaranteed
+     * left-to-right dock ordering: `[Troops] -> [Siege/CC] -> [Heroes (no xN)] -> [Spells (purple / x1..x14)]`.
+     */
+    fun classifyDetectedCards(
+        cards: List<DetectedTroopCard>,
+        colorInspector: (DetectedTroopCard) -> CardHeaderColorStats,
+    ): List<DetectedTroopCard> {
+        val sorted = dedupCardsLeftToRight(cards)
+        if (sorted.isEmpty()) return emptyList()
+
+        // Pre-inspect every card's header color so:
+        // 1) Sky-blue header cards are ALWAYS TROOP (never overridden by rightOfHero!)
+        // 2) Purple/violet header cards are ALWAYS SPELL (even when OCR missed tiny "x2"!)
+        // 3) Only non-blue, non-purple visual cards (Heroes & Clan Castle) set firstHeroX!
+        val colorMap = sorted.associateWith { colorInspector(it) }
+        val firstHeroX = sorted.firstOrNull { card ->
+            val c = colorMap[card] ?: CardHeaderColorStats()
+            card.isVisualFallback && !c.looksLikePurpleSpellHeader && c.blueTroopVotes < 6
+        }?.tapPoint?.x
+        var seenSpell = false
+
+        return sorted.map { card ->
+            val colors = colorMap[card] ?: CardHeaderColorStats()
+            val clearlySkyBlueTroop = colors.blueTroopVotes >= 6 && colors.blueTroopVotes > colors.purpleSpellVotes
+            if (card.isVisualFallback) {
+                when {
+                    colors.looksLikePurpleSpellHeader -> {
+                        seenSpell = true
+                        val style = if (colors.looksLikeSupportPotion) {
+                            SpellStyle.TROOP_SUPPORT
+                        } else {
+                            SpellStyle.CORE_OFFENSIVE
+                        }
+                        card.copy(
+                            count = card.count.coerceAtLeast(1),
+                            kind = CardKind.SPELL,
+                            spellStyle = style,
+                            rawLabel = if (card.rawLabel == "Tướng" || card.rawLabel.isBlank()) "x${card.count.coerceAtLeast(1)}" else card.rawLabel,
+                        )
+                    }
+
+                    clearlySkyBlueTroop -> {
+                        card.copy(
+                            count = card.count.coerceAtLeast(1),
+                            kind = CardKind.TROOP,
+                            rawLabel = if (card.rawLabel == "Tướng" || card.rawLabel.isBlank()) "x${card.count.coerceAtLeast(1)}" else card.rawLabel,
+                        )
+                    }
+
+                    else -> {
+                        card.copy(
+                            count = 1, // Heroes & Clan Castle are ALWAYS dropped with 1 crisp pass!
+                            kind = CardKind.HERO,
+                            rawLabel = if (card.rawLabel == "card" || card.rawLabel.isBlank()) "Tướng" else card.rawLabel,
+                        )
+                    }
+                }
+            } else {
+                val rightOfHero = firstHeroX != null && card.tapPoint.x > firstHeroX + 0.02f
+                val isSpell = !clearlySkyBlueTroop && card.count <= 14 && (
+                    colors.looksLikePurpleSpellHeader ||
+                        rightOfHero ||
+                        (seenSpell && colors.blueTroopVotes < 6)
+                    )
+                if (isSpell) {
+                    seenSpell = true
+                    val style = if (colors.looksLikeSupportPotion) {
+                        SpellStyle.TROOP_SUPPORT
+                    } else {
+                        SpellStyle.CORE_OFFENSIVE
+                    }
+                    card.copy(kind = CardKind.SPELL, spellStyle = style)
+                } else {
+                    card.copy(kind = CardKind.TROOP)
+                }
+            }
+        }
+    }
+
+    /**
+     * Full live detection combining OCR quantity badges + visual active-card fallback (Heroes)
+     * + color/position classification into TROOP / HERO / SPELL.
      */
     suspend fun detectAvailableCards(
         frame: Bitmap,
@@ -104,7 +198,6 @@ object AutoTroopBarDetector {
         val ocr = ocrEngine.recognizeRoi(frame, barScanRoi, enhance = true)
         val ocrCards = parseTroopCardsFromOcr(ocr.lines, barScanRoi)
 
-        // Filter out any stale/grayed-out cards via HSV saturation check
         val activeOcrCards = ocrCards.filter { card ->
             val cardRect = NormRect(
                 left = (card.tapPoint.x - 0.028f).coerceIn(0.01f, 0.94f),
@@ -115,58 +208,76 @@ object AutoTroopBarDetector {
             ImageAnalyzer.isTroopSlotAvailable(frame, cardRect)
         }
 
-        // Visual scan catches Heroes (no "xN" label) and any active troop card whose "xN" wasn't OCR'd
         val visualCards = detectVisualActiveCards(frame, barScanRoi)
         val merged = mutableListOf<DetectedTroopCard>()
         merged.addAll(activeOcrCards)
         for (vc in visualCards) {
-            val overlapsExisting = merged.any { abs(it.tapPoint.x - vc.tapPoint.x) < 0.055f }
+            val overlapsExisting = merged.any { abs(it.tapPoint.x - vc.tapPoint.x) < 0.048f }
             if (!overlapsExisting) {
-                merged.add(vc)
+                // Dedicated per-card badge OCR if the full-bar OCR missed tiny "x2" / "x4" / "x8" text!
+                val badgeRoi = NormRect(
+                    left = (vc.tapPoint.x - 0.032f).coerceIn(0.01f, 0.94f),
+                    top = 0.808f,
+                    right = (vc.tapPoint.x + 0.034f).coerceIn(0.06f, 0.99f),
+                    bottom = 0.872f,
+                ).normalized()
+                val badgeOcr = ocrEngine.recognizeRoi(frame, badgeRoi, enhance = true)
+                val recovered = parseTroopCardsFromOcr(badgeOcr.lines, badgeRoi).firstOrNull()
+                if (recovered != null) {
+                    merged.add(
+                        vc.copy(
+                            count = recovered.count,
+                            isVisualFallback = false,
+                            rawLabel = recovered.rawLabel,
+                            kind = CardKind.TROOP,
+                        ),
+                    )
+                } else {
+                    merged.add(vc)
+                }
             }
         }
 
-        return dedupCardsLeftToRight(merged)
+        return classifyDetectedCards(merged) { card ->
+            ImageAnalyzer.inspectBattleCardColors(frame, card.tapPoint)
+        }
     }
 
-    /**
-     * Scans the bottom dock horizontally for contiguous saturated non-grass card blocks
-     * (Clash of Clans active troop/hero/spell cards have distinct blue/purple/gold/skin colors
-     * and bright card borders vs green background grass or monochrome gray spent slots).
-     */
     private fun detectVisualActiveCards(frame: Bitmap, barRoi: NormRect): List<DetectedTroopCard> {
         if (frame.isRecycled || frame.width < 200 || frame.height < 120) return emptyList()
 
         val cols = 64
         val startX = (barRoi.left * frame.width).toInt().coerceIn(0, frame.width - 2)
         val endX = (barRoi.right * frame.width).toInt().coerceIn(startX + 10, frame.width - 1)
-        val topY = (frame.height * 0.855f).toInt().coerceIn(0, frame.height - 4)
-        val botY = (frame.height * 0.965f).toInt().coerceIn(topY + 4, frame.height - 1)
+        val topY = (frame.height * 0.830f).toInt().coerceIn(0, frame.height - 4)
+        val botY = (frame.height * 0.968f).toInt().coerceIn(topY + 4, frame.height - 1)
 
         val hsv = FloatArray(3)
         val colActive = BooleanArray(cols)
 
         for (c in 0 until cols) {
             val x = (startX + ((endX - startX) * (c + 0.5f) / cols)).toInt().coerceIn(0, frame.width - 1)
-            var nonGrassVibrant = 0
-            var samples = 0
+            var upperVibrant = 0
+            var lowerVibrant = 0
             for (r in 0 until 8) {
                 val y = (topY + ((botY - topY) * (r + 0.5f) / 8f)).toInt().coerceIn(0, frame.height - 1)
                 Color.colorToHSV(frame.getPixel(x, y), hsv)
                 val h = hsv[0]
                 val s = hsv[1]
                 val v = hsv[2]
-                samples++
-                // Exclude dull olive-green CoC grass (H 72..120) & desaturated gray empty slots (S < 0.28)
-                val isGrass = h in 72f..118f && s < 0.65f && v < 0.78f
-                if (!isGrass && s >= 0.30f && v >= 0.30f) {
-                    nonGrassVibrant++
+                val isGrassOrForest = h in 58f..135f && s < 0.72f && v < 0.80f
+                val isVibrantCardPixel = !isGrassOrForest && s >= 0.30f && v >= 0.30f
+                // Pale/white troops (Wall Breaker skull, Healer wings, Skeletons) have bright low-sat body pixels!
+                val isBrightPortraitPixel = r >= 4 && !isGrassOrForest && s < 0.30f && v >= 0.58f
+                if (isVibrantCardPixel || isBrightPortraitPixel) {
+                    if (r < 4) upperVibrant++ else lowerVibrant++
                 }
             }
-            colActive[c] = samples > 0 && nonGrassVibrant >= 3
+            // Real active cards (Troops, CC, Heroes, Spells) fill BOTH top header and lower artwork!
+            // Empty dashed slots with a rock/bush peeking through fail this two-half requirement.
+            colActive[c] = upperVibrant >= 2 && lowerVibrant >= 2
         }
 
-        // Group contiguous active columns into card segments (a CoC card spans ~3..6 columns out of 64)
         val cards = mutableListOf<DetectedTroopCard>()
         var runStart = -1
         for (c in 0..cols) {
@@ -175,8 +286,7 @@ object AutoTroopBarDetector {
                 runStart = c
             } else if (!active && runStart >= 0) {
                 val runLen = c - runStart
-                if (runLen >= 2) {
-                    // Split wide contiguous troop/hero/spell card blocks into ~6.4%-wide real CoC card centers
+                if (runLen >= 3) {
                     val leftNorm = barRoi.left + (barRoi.width * runStart / cols)
                     val rightNorm = barRoi.left + (barRoi.width * c / cols)
                     val segW = rightNorm - leftNorm
@@ -186,10 +296,11 @@ object AutoTroopBarDetector {
                         val cx = (leftNorm + stepW * (k + 0.5f)).coerceIn(0.05f, 0.95f)
                         cards.add(
                             DetectedTroopCard(
-                                tapPoint = NormPoint(cx, 0.910f),
-                                count = 6, // Conservative default count when visual-only (covers heroes/CC/spells/troops)
+                                tapPoint = NormPoint(cx, 0.905f),
+                                count = 1,
                                 isVisualFallback = true,
-                                rawLabel = "card",
+                                rawLabel = "Tướng",
+                                kind = CardKind.HERO,
                             ),
                         )
                     }

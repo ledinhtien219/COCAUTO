@@ -149,15 +149,17 @@ object ShellPinchZoomMain {
                 },
             )
 
-            val p0StartX = width * 0.20f
-            val p0StartY = height * 0.24f
+            // Center-safe symmetric pinch coordinates well clear of ALL HUD buttons
+            // (especially Battle Scout's bottom-right "Next" button, top-left Loot box, and bottom Troop Bar!)
+            val p0StartX = width * 0.28f
+            val p0StartY = height * 0.28f
             val p0EndX = width * 0.45f
-            val p0EndY = height * 0.47f
+            val p0EndY = height * 0.45f
 
-            val p1StartX = width * 0.80f
-            val p1StartY = height * 0.72f
+            val p1StartX = width * 0.72f
+            val p1StartY = height * 0.60f
             val p1EndX = width * 0.55f
-            val p1EndY = height * 0.53f
+            val p1EndY = height * 0.47f
 
             repeat(repeatCount.coerceIn(1, 5)) { cycle ->
                 val downTime = SystemClock.uptimeMillis()
@@ -168,27 +170,36 @@ object ShellPinchZoomMain {
                     x = p1StartX; y = p1StartY; pressure = 1f; size = 1f
                 }
 
+                // Real-time monotonic timestamps + synchronous dispatch (mode=2) so Android 14-16
+                // InputDispatcher never drops pointer 1 and never turns pinch into a 1-finger pan!
                 injectTouch(injectMethod, managerObj, downTime, downTime, MotionEvent.ACTION_DOWN, 1, props, arrayOf(c0))
+                SystemClock.sleep(18L)
                 val p1DownAction = MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
-                injectTouch(injectMethod, managerObj, downTime, downTime + 12L, p1DownAction, 2, props, arrayOf(c0, c1))
+                injectTouch(injectMethod, managerObj, downTime, SystemClock.uptimeMillis(), p1DownAction, 2, props, arrayOf(c0, c1))
 
-                val steps = 8
+                val steps = 14
                 for (s in 1..steps) {
                     val frac = s.toFloat() / steps
                     c0.x = p0StartX + (p0EndX - p0StartX) * frac
                     c0.y = p0StartY + (p0EndY - p0StartY) * frac
                     c1.x = p1StartX + (p1EndX - p1StartX) * frac
                     c1.y = p1StartY + (p1EndY - p1StartY) * frac
-                    SystemClock.sleep(14L)
+                    SystemClock.sleep(16L)
                     injectTouch(injectMethod, managerObj, downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, 2, props, arrayOf(c0, c1))
                 }
 
+                // Hold both fingers completely stationary for 55ms before lifting so fling velocity = 0!
+                SystemClock.sleep(35L)
+                injectTouch(injectMethod, managerObj, downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, 2, props, arrayOf(c0, c1))
+                SystemClock.sleep(20L)
+
                 val p1UpAction = MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
                 injectTouch(injectMethod, managerObj, downTime, SystemClock.uptimeMillis(), p1UpAction, 2, props, arrayOf(c0, c1))
-                injectTouch(injectMethod, managerObj, downTime, SystemClock.uptimeMillis() + 8L, MotionEvent.ACTION_UP, 1, props, arrayOf(c0))
+                SystemClock.sleep(16L)
+                injectTouch(injectMethod, managerObj, downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, 1, props, arrayOf(c0))
 
                 if (cycle + 1 < repeatCount) {
-                    SystemClock.sleep(70L)
+                    SystemClock.sleep(90L)
                 }
             }
             true
@@ -252,7 +263,9 @@ object ShellPinchZoomMain {
             0,
         )
         try {
-            injectMethod.invoke(inputManager, event, 0)
+            // Mode 2 = INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH (guarantees ordered multi-touch dispatch)
+            runCatching { injectMethod.invoke(inputManager, event, 2) }
+                .onFailure { injectMethod.invoke(inputManager, event, 0) }
         } finally {
             event.recycle()
         }

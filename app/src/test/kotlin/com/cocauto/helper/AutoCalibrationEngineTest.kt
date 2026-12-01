@@ -101,8 +101,9 @@ class AutoCalibrationEngineTest {
         // Builder center is on the left half (0/2), Lab is on the right half (1/1)
         assertTrue(p.builderBadgeButton.x < 0.90f)
         assertTrue(p.labShortcutPoint.x > p.builderBadgeButton.x + 0.03f)
-        // Deploy corners sit safely on outer green grass outside the enemy red unplaceable zone
-        assertTrue(p.deployRight.x in 0.84f..0.925f)
-        assertTrue(p.deployLeft.x in 0.08f..0.165f)
+        // On wide 2640x1216 screens, CoC scales the village map by height (H/W),
+        // so real playable green grass sits around x=0.18..0.82 (not in the outer river/forest).
+        assertTrue(p.deployRight.x in 0.77f..0.84f)
+        assertTrue(p.deployLeft.x in 0.16f..0.23f)
     }
 }

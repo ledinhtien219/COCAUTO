@@ -6,12 +6,50 @@ import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
+import com.cocauto.helper.model.CalibrationProfile
 import com.cocauto.helper.model.CurrencyType
 import com.cocauto.helper.model.NormPoint
 import com.cocauto.helper.model.NormRect
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.sqrt
+
+/**
+ * Spatial analysis of a live zoomed-out enemy base frame so:
+ * - Spells ALWAYS land directly on enemy defenses/core buildings & advancing troops inside the base
+ * - Troops ALWAYS land on real outer green grass hugging the enemy base (never in outer forest/river!)
+ */
+data class BattleFieldLayout(
+    val baseCenter: NormPoint,
+    val baseBounds: NormRect,
+    val coreClusters: List<NormPoint>,
+    val hasDetectedBuildings: Boolean,
+)
+
+data class CardHeaderColorStats(
+    val blueTroopVotes: Int = 0,
+    val purpleSpellVotes: Int = 0,
+    val goldHeaderVotes: Int = 0,
+    val yellowHealVotes: Int = 0,
+    val magentaRageVotes: Int = 0,
+    val cyanOffensiveVotes: Int = 0,
+    val greenJumpVotes: Int = 0,
+) {
+    /**
+     * Spell cards have a clean solid purple/violet top header strip (~50/84 purple, 0 gold).
+     * Hero cards (e.g. Barbarian King) have a purple-blue portrait background behind a golden
+     * crown/face in the header strip (~27 purple, ~45 gold), so requiring purple > gold cleanly
+     * separates Spells from Heroes with zero ambiguity!
+     */
+    val looksLikePurpleSpellHeader: Boolean
+        get() = purpleSpellVotes >= 10 &&
+            purpleSpellVotes > blueTroopVotes &&
+            goldHeaderVotes <= 8 &&
+            purpleSpellVotes >= goldHeaderVotes * 2
+    val looksLikeSupportPotion: Boolean
+        get() = (yellowHealVotes >= 5 || magentaRageVotes >= 6 || greenJumpVotes >= 6) &&
+            (yellowHealVotes + magentaRageVotes + greenJumpVotes) >= cyanOffensiveVotes
+}
 
 /**
  * Lightweight pure-Kotlin computer vision helpers operating on Android Bitmaps:
@@ -418,6 +456,238 @@ object ImageAnalyzer {
         val cx = bestCluster.map { it.first }.average().toFloat() / frame.width
         val cy = bestCluster.map { it.second }.average().toFloat() / frame.height
         return NormPoint(cx.coerceIn(0.72f, 0.96f), cy.coerceIn(0.03f, 0.15f))
+    }
+
+    /**
+     * Inspects a bottom-dock battle card's header strip and icon body to distinguish:
+     * - Sky-Blue Troop cards (H 192..242)
+     * - Purple / Violet Spell cards (H 252..330) + inner potion hue (Heal yellow / Rage magenta / Jump green vs Lightning/Freeze cyan)
+     */
+    fun inspectBattleCardColors(frame: Bitmap, cardCenter: NormPoint): CardHeaderColorStats {
+        if (frame.isRecycled || frame.width < 120 || frame.height < 80) {
+            return CardHeaderColorStats()
+        }
+        val hsv = FloatArray(3)
+        var blueHeader = 0
+        var purpleHeader = 0
+        var goldHeader = 0
+        var yellowPotion = 0
+        var magentaPotion = 0
+        var cyanPotion = 0
+        var greenPotion = 0
+
+        // 1. Sample strictly the clean top header strip (y = 0.824..0.856) where CoC draws:
+        //    - Sky-blue header for Troops (HSV H ≈ 205..220, measured 210.2°, ~55/84 votes)
+        //    - Indigo-violet header for Spells (HSV H ≈ 244..290, measured 251.4°, ~50/84 purple, 0 gold)
+        //    - Hero portrait top (e.g. Barbarian King: ~45/84 gold crown/face + ~27 purple bg)
+        //    - Bright cyan header for Clan Castle (HSV H ≈ 184..194, measured 188.1°)
+        val headerRect = NormRect(
+            left = (cardCenter.x - 0.025f).coerceIn(0.01f, 0.95f),
+            top = 0.824f,
+            right = (cardCenter.x + 0.025f).coerceIn(0.05f, 0.99f),
+            bottom = 0.856f,
+        ).normalized()
+
+        val hLeft = (headerRect.left * frame.width).toInt().coerceIn(0, frame.width - 1)
+        val hRight = (headerRect.right * frame.width).toInt().coerceIn(hLeft + 1, frame.width)
+        val hTop = (headerRect.top * frame.height).toInt().coerceIn(0, frame.height - 1)
+        val hBot = (headerRect.bottom * frame.height).toInt().coerceIn(hTop + 1, frame.height)
+
+        for (r in 0 until 7) {
+            val y = (hTop + (hBot - hTop) * (r + 0.5f) / 7f).toInt().coerceIn(0, frame.height - 1)
+            for (c in 0 until 12) {
+                val x = (hLeft + (hRight - hLeft) * (c + 0.5f) / 12f).toInt().coerceIn(0, frame.width - 1)
+                Color.colorToHSV(frame.getPixel(x, y), hsv)
+                val h = hsv[0]; val s = hsv[1]; val v = hsv[2]
+                if (s >= 0.34f && v >= 0.28f) {
+                    when {
+                        h in 196f..228f -> blueHeader++
+                        h in 236f..322f -> purpleHeader++
+                        h in 18f..65f -> goldHeader++
+                    }
+                }
+            }
+        }
+
+        // 2. Sample center potion artwork (y = 0.870..0.958) to classify Heal (yellow ~36°),
+        //    Rage (magenta ~280..332°), Jump (green ~82..145°) vs Lightning/Freeze (cyan ~172..226°)
+        val bodyTop = (0.870f * frame.height).toInt().coerceIn(0, frame.height - 1)
+        val bodyBot = (0.958f * frame.height).toInt().coerceIn(bodyTop + 1, frame.height)
+        val cLeft = ((cardCenter.x - 0.017f).coerceIn(0.01f, 0.96f) * frame.width).toInt().coerceIn(0, frame.width - 1)
+        val cRight = ((cardCenter.x + 0.017f).coerceIn(0.04f, 0.99f) * frame.width).toInt().coerceIn(cLeft + 1, frame.width)
+        for (r in 0 until 7) {
+            val y = (bodyTop + (bodyBot - bodyTop) * (r + 0.5f) / 7f).toInt().coerceIn(0, frame.height - 1)
+            for (c in 0 until 7) {
+                val x = (cLeft + (cRight - cLeft) * (c + 0.5f) / 7f).toInt().coerceIn(0, frame.width - 1)
+                Color.colorToHSV(frame.getPixel(x, y), hsv)
+                val h = hsv[0]; val s = hsv[1]; val v = hsv[2]
+                if (s >= 0.40f && v >= 0.38f) {
+                    when {
+                        h in 28f..66f -> yellowPotion++
+                        h in 276f..334f -> magentaPotion++
+                        h in 82f..145f -> greenPotion++
+                        h in 172f..226f -> cyanPotion++
+                    }
+                }
+            }
+        }
+
+        return CardHeaderColorStats(
+            blueTroopVotes = blueHeader,
+            purpleSpellVotes = purpleHeader,
+            goldHeaderVotes = goldHeader,
+            yellowHealVotes = yellowPotion,
+            magentaRageVotes = magentaPotion,
+            cyanOffensiveVotes = cyanPotion,
+            greenJumpVotes = greenPotion,
+        )
+    }
+
+    /**
+     * Scans a live zoomed-out Clash of Clans battle frame in ~5ms to measure the enemy village's true
+     * building centroid, tight bounding box, and densest interior defense/building clusters so:
+     * - Spells hit directly inside the enemy village on buildings & troops (NEVER on empty outer grass!)
+     * - Troops hug the actual outer grass perimeter around the enemy base (NEVER lost in outer trees!)
+     */
+    fun analyzeBattleField(
+        frame: Bitmap,
+        calibration: CalibrationProfile,
+    ): BattleFieldLayout {
+        val fallbackCenter = NormPoint(
+            x = ((calibration.deployLeft.x + calibration.deployRight.x) * 0.5f).coerceIn(0.42f, 0.58f),
+            y = ((calibration.deployTop.y + calibration.deployBottom.y) * 0.5f).coerceIn(0.36f, 0.50f),
+        )
+        val fallbackBounds = NormRect(
+            left = (fallbackCenter.x - 0.18f).coerceIn(0.24f, 0.42f),
+            top = (fallbackCenter.y - 0.16f).coerceIn(0.18f, 0.34f),
+            right = (fallbackCenter.x + 0.18f).coerceIn(0.58f, 0.76f),
+            bottom = (fallbackCenter.y + 0.16f).coerceIn(0.52f, 0.68f),
+        ).normalized()
+
+        if (frame.isRecycled || frame.width < 200 || frame.height < 120) {
+            return BattleFieldLayout(
+                baseCenter = fallbackCenter,
+                baseBounds = fallbackBounds,
+                coreClusters = defaultCoreClusters(fallbackCenter, fallbackBounds),
+                hasDetectedBuildings = false,
+            )
+        }
+
+        // Playable interior scan window (safely inside forest edges & clear of all HUD overlays)
+        val scanLeft = (calibration.deployLeft.x + 0.04f).coerceIn(0.18f, 0.30f)
+        val scanRight = (calibration.deployRight.x - 0.04f).coerceIn(0.70f, 0.82f)
+        val scanTop = 0.15f
+        val scanBottom = 0.70f
+
+        val cols = 40
+        val rows = 24
+        val grid = Array(rows) { BooleanArray(cols) }
+        val hsv = FloatArray(3)
+        var buildingCells = 0
+        var sumX = 0f
+        var sumY = 0f
+        var minBx = 1f
+        var maxBx = 0f
+        var minBy = 1f
+        var maxBy = 0f
+
+        for (r in 0 until rows) {
+            val ny = scanTop + (scanBottom - scanTop) * (r + 0.5f) / rows
+            val py = (ny * frame.height).toInt().coerceIn(0, frame.height - 1)
+            for (c in 0 until cols) {
+                val nx = scanLeft + (scanRight - scanLeft) * (c + 0.5f) / cols
+                // Exclude top-left enemy loot text area
+                if (nx < 0.26f && ny < 0.33f) continue
+                val px = (nx * frame.width).toInt().coerceIn(0, frame.width - 1)
+                Color.colorToHSV(frame.getPixel(px, py), hsv)
+                val h = hsv[0]; val s = hsv[1]; val v = hsv[2]
+                // Flat CoC village grass has narrow olive-green hue (68..145) & moderate sat/val.
+                // Buildings, walls, roofs, cannons, Town Hall, storages, and red borders stand out clearly!
+                val isPlainGrass = h in 68f..150f && s in 0.22f..0.72f && v in 0.22f..0.78f
+                val isBuildingOrWall = !isPlainGrass && v >= 0.14f
+                if (isBuildingOrWall) {
+                    grid[r][c] = true
+                    buildingCells++
+                    sumX += nx
+                    sumY += ny
+                    if (nx < minBx) minBx = nx
+                    if (nx > maxBx) maxBx = nx
+                    if (ny < minBy) minBy = ny
+                    if (ny > maxBy) maxBy = ny
+                }
+            }
+        }
+
+        if (buildingCells < 18) {
+            return BattleFieldLayout(
+                baseCenter = fallbackCenter,
+                baseBounds = fallbackBounds,
+                coreClusters = defaultCoreClusters(fallbackCenter, fallbackBounds),
+                hasDetectedBuildings = false,
+            )
+        }
+
+        val cx = (sumX / buildingCells).coerceIn(0.36f, 0.64f)
+        val cy = (sumY / buildingCells).coerceIn(0.28f, 0.56f)
+        val center = NormPoint(cx, cy)
+        val bounds = NormRect(
+            left = minBx.coerceIn(scanLeft, cx - 0.08f),
+            top = minBy.coerceIn(scanTop, cy - 0.08f),
+            right = maxBx.coerceIn(cx + 0.08f, scanRight),
+            bottom = maxBy.coerceIn(cy + 0.08f, scanBottom),
+        ).normalized()
+
+        // Rank 3x3 interior windows by building density (weighted slightly toward core) to find best Spell impact zones
+        val scored = mutableListOf<Pair<NormPoint, Float>>()
+        for (r in 1 until rows - 1) {
+            val ny = scanTop + (scanBottom - scanTop) * (r + 0.5f) / rows
+            if (ny < bounds.top + 0.02f || ny > bounds.bottom - 0.02f) continue
+            for (c in 1 until cols - 1) {
+                val nx = scanLeft + (scanRight - scanLeft) * (c + 0.5f) / cols
+                if (nx < bounds.left + 0.02f || nx > bounds.right - 0.02f) continue
+                var density = 0
+                for (dr in -1..1) {
+                    for (dc in -1..1) {
+                        if (grid[r + dr][c + dc]) density++
+                    }
+                }
+                if (density >= 5) {
+                    val distToCore = hypot((nx - cx).toDouble(), (ny - cy).toDouble()).toFloat()
+                    val score = density - distToCore * 6.5f
+                    scored.add(NormPoint(nx, ny) to score)
+                }
+            }
+        }
+
+        val clusters = mutableListOf<NormPoint>()
+        for ((pt, _) in scored.sortedByDescending { it.second }) {
+            val farEnough = clusters.none { existing ->
+                hypot((existing.x - pt.x).toDouble(), (existing.y - pt.y).toDouble()) < 0.085
+            }
+            if (farEnough) {
+                clusters.add(pt)
+                if (clusters.size >= 5) break
+            }
+        }
+        val finalClusters = if (clusters.size >= 2) clusters else defaultCoreClusters(center, bounds)
+        return BattleFieldLayout(
+            baseCenter = center,
+            baseBounds = bounds,
+            coreClusters = finalClusters,
+            hasDetectedBuildings = true,
+        )
+    }
+
+    private fun defaultCoreClusters(center: NormPoint, bounds: NormRect): List<NormPoint> {
+        val dx = (bounds.width * 0.24f).coerceIn(0.05f, 0.11f)
+        val dy = (bounds.height * 0.24f).coerceIn(0.04f, 0.09f)
+        return listOf(
+            center,
+            NormPoint((center.x - dx).coerceIn(0.24f, 0.76f), (center.y - dy).coerceIn(0.20f, 0.64f)),
+            NormPoint((center.x + dx).coerceIn(0.24f, 0.76f), (center.y - dy).coerceIn(0.20f, 0.64f)),
+            NormPoint((center.x - dx).coerceIn(0.24f, 0.76f), (center.y + dy).coerceIn(0.20f, 0.64f)),
+            NormPoint((center.x + dx).coerceIn(0.24f, 0.76f), (center.y + dy).coerceIn(0.20f, 0.64f)),
+        )
     }
 
     /**

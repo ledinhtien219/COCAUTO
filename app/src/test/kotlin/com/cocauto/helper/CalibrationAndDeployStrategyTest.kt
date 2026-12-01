@@ -8,6 +8,10 @@ import com.cocauto.helper.model.BotRunMode
 import com.cocauto.helper.model.CalibrationProfile
 import com.cocauto.helper.model.DeployEdge
 import com.cocauto.helper.model.DeployStrategyType
+import com.cocauto.helper.model.NormPoint
+import com.cocauto.helper.model.NormRect
+import com.cocauto.helper.vision.BattleFieldLayout
+import com.cocauto.helper.vision.SpellStyle
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -67,5 +71,46 @@ class CalibrationAndDeployStrategyTest {
         val encoded = json.encodeToString(original)
         val decoded = json.decodeFromString<ExportBundle>(encoded)
         assertEquals(original, decoded)
+    }
+
+    @Test
+    fun planSpellTargets_alwaysLandsStrictlyInsideEnemyBaseNeverOuterGrass() {
+        val profile = CalibrationProfile.forPreset(AspectPreset.RATIO_19_5_9)
+        val field = BattleFieldLayout(
+            baseCenter = NormPoint(0.50f, 0.44f),
+            baseBounds = NormRect(0.32f, 0.26f, 0.68f, 0.62f),
+            coreClusters = listOf(
+                NormPoint(0.50f, 0.44f),
+                NormPoint(0.42f, 0.38f),
+                NormPoint(0.58f, 0.48f),
+            ),
+            hasDetectedBuildings = true,
+        )
+
+        val offensive = DeployStrategyEngine.planSpellTargets(
+            strategy = DeployStrategyType.FOUR_SIDES_SURROUND,
+            calibration = profile,
+            focusedEdges = emptySet(),
+            battleField = field,
+            style = SpellStyle.CORE_OFFENSIVE,
+            spellCount = 3,
+        )
+        assertEquals(3, offensive.size)
+        assertTrue(offensive.all { it.x in 0.32f..0.68f && it.y in 0.26f..0.62f })
+
+        val support = DeployStrategyEngine.planSpellTargets(
+            strategy = DeployStrategyType.FOCUSED_DIRECTION,
+            calibration = profile,
+            focusedEdges = setOf(DeployEdge.NW, DeployEdge.NE),
+            battleField = field,
+            style = SpellStyle.TROOP_SUPPORT,
+            spellCount = 2,
+        )
+        assertEquals(2, support.size)
+        assertTrue(support.all { it.x in 0.32f..0.68f && it.y in 0.26f..0.62f })
+
+        // Verify wide 19.5:9 troop deploy corners stay inside real grass (not outer forest x < 0.14 or x > 0.86)
+        assertTrue(profile.deployLeft.x >= 0.18f)
+        assertTrue(profile.deployRight.x <= 0.82f)
     }
 }

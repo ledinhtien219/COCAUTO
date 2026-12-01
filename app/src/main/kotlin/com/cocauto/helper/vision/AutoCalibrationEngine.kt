@@ -345,8 +345,11 @@ object AutoCalibrationEngine {
             val usableW = (rightSafeEdge - leftSafeEdge).coerceIn(0.76f, 0.96f)
             val centerX = (leftSafeEdge + rightSafeEdge) * 0.5f
 
-            // Keep East/West/North/South corners safely on outer green grass outside the enemy red zone
-            val deployHalfW = (usableW * 0.415f).coerceIn(0.36f, 0.43f)
+            // Clash of Clans zooms the isometric map by screen height (H): real playable grass spans ~0.66 * H
+            // horizontally from center, keeping East/West corners cleanly on deployable grass (never in outer trees!)
+            val landscapeW = maxOf(screenWidth, screenHeight).coerceAtLeast(1).toFloat()
+            val landscapeH = minOf(screenWidth, screenHeight).coerceAtLeast(1).toFloat()
+            val deployHalfW = (0.66f * landscapeH / landscapeW).coerceIn(0.28f, 0.38f)
             val safeAttackBtn = if (attackLine == null) {
                 NormPoint((leftSafeEdge + 0.052f).coerceIn(0.06f, 0.14f), 0.870f)
             } else {
@@ -356,10 +359,10 @@ object AutoCalibrationEngine {
             profile = profile.copy(
                 homeAttackButton = safeAttackBtn,
                 bbAttackButton = safeAttackBtn,
-                deployTop = NormPoint(centerX, 0.085f),
+                deployTop = NormPoint(centerX, 0.095f),
                 deployBottom = NormPoint(centerX, 0.775f),
-                deployLeft = NormPoint((centerX - deployHalfW).coerceIn(0.08f, 0.16f), 0.465f),
-                deployRight = NormPoint((centerX + deployHalfW).coerceIn(0.84f, 0.92f), 0.465f),
+                deployLeft = NormPoint((centerX - deployHalfW).coerceIn(0.12f, 0.23f), 0.455f),
+                deployRight = NormPoint((centerX + deployHalfW).coerceIn(0.77f, 0.88f), 0.455f),
                 troopBarRoi = NormRect(
                     left = (leftSafeEdge + usableW * 0.035f).coerceIn(0.05f, 0.16f),
                     top = 0.840f,

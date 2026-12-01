@@ -13,6 +13,7 @@ import com.cocauto.helper.model.CalibrationProfile
 import com.cocauto.helper.model.ControlBackendMode
 import com.cocauto.helper.model.LogLevel
 import com.cocauto.helper.model.NormPoint
+import com.cocauto.helper.overlay.FloatingHudManager
 import com.cocauto.helper.service.CocAccessibilityService
 import com.cocauto.helper.service.ScreenCaptureManager
 import com.cocauto.helper.vision.OcrEngine
@@ -101,7 +102,9 @@ class BotExecutionContext(
             val jy = if (jitterPx > 0) Random.nextInt(-jitterPx, jitterPx + 1) else 0
             val x = (rawX + jx).toInt().coerceIn(4, (w - 4).coerceAtLeast(5))
             val y = (rawY + jy).toInt().coerceIn(4, (h - 4).coerceAtLeast(5))
-            bridge.tap(x, y, holdMs)
+            withHudPassThroughIfNeeded(listOf(x to y)) {
+                bridge.tap(x, y, holdMs)
+            }
         } else {
             val service = accessibility ?: return false
             service.tapNormalized(point, jitterPx = jitterPx, holdDurationMs = holdMs)
@@ -134,7 +137,9 @@ class BotExecutionContext(
                     pauseAfterMs = s.pauseAfterMs.coerceIn(0L, 1_500L),
                 )
             }
-            return bridge.executeTouchBatch(pixelSteps)
+            return withHudPassThroughIfNeeded(pixelSteps.map { it.xPx to it.yPx }) {
+                bridge.executeTouchBatch(pixelSteps)
+            }
         }
 
         val service = accessibility ?: return false
@@ -153,19 +158,35 @@ class BotExecutionContext(
             val (w, h) = bridge.lastCapturedPhysicalSize() ?: lastFrameSize ?: bridge.getScreenSize()
             val (x1, y1) = from.toPixel(w, h)
             val (x2, y2) = to.toPixel(w, h)
-            bridge.swipe(
-                x1.toInt().coerceIn(4, (w - 4).coerceAtLeast(5)),
-                y1.toInt().coerceIn(4, (h - 4).coerceAtLeast(5)),
-                x2.toInt().coerceIn(4, (w - 4).coerceAtLeast(5)),
-                y2.toInt().coerceIn(4, (h - 4).coerceAtLeast(5)),
-                durationMs,
-            )
+            val sx1 = x1.toInt().coerceIn(4, (w - 4).coerceAtLeast(5))
+            val sy1 = y1.toInt().coerceIn(4, (h - 4).coerceAtLeast(5))
+            val sx2 = x2.toInt().coerceIn(4, (w - 4).coerceAtLeast(5))
+            val sy2 = y2.toInt().coerceIn(4, (h - 4).coerceAtLeast(5))
+            withHudPassThroughIfNeeded(listOf(sx1 to sy1, sx2 to sy2)) {
+                bridge.swipe(sx1, sy1, sx2, sy2, durationMs)
+            }
         } else {
             val service = accessibility ?: return false
             service.swipeNormalized(from, to, durationMs)
         }
         humanDelay()
         return ok
+    }
+
+    private suspend inline fun <T> withHudPassThroughIfNeeded(
+        pixelPoints: List<Pair<Int, Int>>,
+        block: () -> T,
+    ): T {
+        val needsPassThrough = pixelPoints.any { (x, y) -> FloatingHudManager.overlapsPoint(x, y) }
+        if (!needsPassThrough) return block()
+        FloatingHudManager.setPassThroughSync(true)
+        try {
+            delay(35L)
+            return block()
+        } finally {
+            delay(45L)
+            FloatingHudManager.setPassThroughSync(false)
+        }
     }
 
     suspend fun zoomOutCamera() {

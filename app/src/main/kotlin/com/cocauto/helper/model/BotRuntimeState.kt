@@ -256,6 +256,7 @@ object BotStateStore {
         _logs.update { current ->
             (listOf(entry) + current).take(MAX_LOGS)
         }
+        runCatching { android.util.Log.i("CocAutoBot", "[${level.name}] $message") }
     }
 
     fun clearLogs() {
