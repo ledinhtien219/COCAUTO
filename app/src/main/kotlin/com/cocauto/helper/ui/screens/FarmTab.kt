@@ -961,6 +961,31 @@ fun FarmTab(
                 checked = safety.keepScreenAwake,
                 onCheckedChange = { v -> onUpdateConfig { it.copy(safety = it.safety.copy(keepScreenAwake = v)) } },
             )
+            SettingDivider()
+            SettingSwitchRow(
+                title = "Tự bật 🌙 Màn hình đen tiết kiệm pin khi chạy Auto",
+                subtitle = "Phủ đen OLED + hạ độ sáng 1% + chống chạm nhầm (chạm đúp 2 lần để mở lại)",
+                checked = safety.autoBlackScreenOnStart,
+                onCheckedChange = { v -> onUpdateConfig { it.copy(safety = it.safety.copy(autoBlackScreenOnStart = v)) } },
+            )
+            if (safety.autoBlackScreenOnStart) {
+                Spacer(modifier = Modifier.height(6.dp))
+                IntNumberField(
+                    label = "Tự tắt tối màn hình sau",
+                    value = safety.blackScreenAutoDelaySec,
+                    min = 1,
+                    max = 60,
+                    suffix = "giây",
+                    onValueChange = { v -> onUpdateConfig { it.copy(safety = it.safety.copy(blackScreenAutoDelaySec = v)) } },
+                )
+            }
+            SettingDivider()
+            SettingSwitchRow(
+                title = "Hiện chữ trạng thái siêu mờ trên màn hình đen",
+                subtitle = "Tự dịch chuyển mỗi 20s chống lưu ảnh OLED — tắt để đen tuyền 100% không sáng 1 pixel",
+                checked = safety.blackScreenShowDimClock,
+                onCheckedChange = { v -> onUpdateConfig { it.copy(safety = it.safety.copy(blackScreenShowDimClock = v)) } },
+            )
 
             Spacer(modifier = Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

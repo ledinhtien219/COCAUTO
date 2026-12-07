@@ -30,6 +30,7 @@ import com.cocauto.helper.model.BotStateStore
 import com.cocauto.helper.model.CalibrationProfile
 import com.cocauto.helper.model.ControlBackendMode
 import com.cocauto.helper.model.LogLevel
+import com.cocauto.helper.overlay.BlackScreenOverlayManager
 import com.cocauto.helper.overlay.CalibrationOverlayManager
 import com.cocauto.helper.overlay.FloatingHudManager
 import com.cocauto.helper.vision.AutoCalibrationEngine
@@ -65,9 +66,11 @@ class BotForegroundService : Service() {
 
     private var appOverlayHud: FloatingHudManager? = null
     private var appOverlayCalibration: CalibrationOverlayManager? = null
+    private var appOverlayBlackScreen: BlackScreenOverlayManager? = null
 
     private val orchestrator = BotOrchestrator()
     private var botJob: Job? = null
+    private var autoBlackScreenJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
@@ -104,6 +107,17 @@ class BotForegroundService : Service() {
             onStopBot = { stopBot(this, "Bạn đã bấm nút ⏹ TẮT trên màn hình") },
             onToggleCalibration = { toggleCalibrationOverlayInternal(autoDetect = false) },
             onOpenApp = { openMainApp() },
+            onToggleBlackScreen = { toggleBlackScreenInternal() },
+        )
+
+        appOverlayBlackScreen = BlackScreenOverlayManager(
+            context = this,
+            windowManager = windowManager,
+            overlayWindowType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            onDismissedByUser = {
+                BotStateStore.log("Đã tắt chế độ màn hình đen (chạm đúp).", LogLevel.INFO)
+                updateNotification(BotStateStore.runtime.value.currentAction)
+            },
         )
 
         appOverlayCalibration = CalibrationOverlayManager(
@@ -143,6 +157,17 @@ class BotForegroundService : Service() {
             ACTION_TOGGLE_FLOATING_HUD -> {
                 enterForeground("CoC Auto — Icon nổi sẵn sàng", useMediaProjectionType = false)
                 toggleBestFloatingHud()
+            }
+
+            ACTION_TOGGLE_BLACK_SCREEN -> {
+                enterForeground("CoC Auto — Màn hình đen tiết kiệm pin", useMediaProjectionType = false)
+                toggleBlackScreenInternal()
+            }
+
+            ACTION_SET_BLACK_SCREEN -> {
+                val enabled = intent.getBooleanExtra(EXTRA_BLACK_SCREEN_ENABLED, true)
+                enterForeground("CoC Auto — Màn hình đen tiết kiệm pin", useMediaProjectionType = false)
+                setBlackScreenInternal(enabled)
             }
 
             ACTION_START_PROJECTION -> {
@@ -231,6 +256,7 @@ class BotForegroundService : Service() {
         ocrEngine.close()
         releaseWakeLock()
         mainHandler.post {
+            appOverlayBlackScreen?.hide()
             appOverlayCalibration?.hide()
             appOverlayHud?.hide()
         }
@@ -264,8 +290,33 @@ class BotForegroundService : Service() {
         }
     }
 
+    private fun toggleBlackScreenInternal() {
+        val next = !(appOverlayBlackScreen?.isShowing == true)
+        setBlackScreenInternal(next)
+    }
+
+    private fun setBlackScreenInternal(enabled: Boolean) {
+        mainHandler.post {
+            if (enabled) {
+                if (!canDrawAppOverlay()) {
+                    BotStateStore.log("Cần cấp quyền 'Hiển thị trên ứng dụng khác' để dùng Màn hình đen!", LogLevel.WARN)
+                    return@post
+                }
+                appOverlayHud?.collapse()
+                appOverlayCalibration?.hide()
+                appOverlayBlackScreen?.show()
+                BotStateStore.log("Đã bật chế độ 🌙 Treo màn hình đen tiết kiệm pin (chạm đúp 2 lần để mở lại).", LogLevel.SUCCESS)
+                updateNotification("🌙 Đang treo màn hình đen (chạm đúp để mở)")
+            } else {
+                appOverlayBlackScreen?.hide()
+                updateNotification(BotStateStore.runtime.value.currentAction)
+            }
+        }
+    }
+
     private fun showBestCalibrationOverlay(autoDetectImmediately: Boolean) {
         mainHandler.post {
+            appOverlayBlackScreen?.hide()
             if (canDrawAppOverlay()) {
                 appOverlayCalibration?.show(BotStateStore.calibration.value, autoDetectImmediately)
             } else {
@@ -276,6 +327,7 @@ class BotForegroundService : Service() {
 
     private fun toggleCalibrationOverlayInternal(autoDetect: Boolean) {
         mainHandler.post {
+            appOverlayBlackScreen?.hide()
             if (canDrawAppOverlay()) {
                 val cal = appOverlayCalibration ?: return@post
                 if (cal.isShowing) cal.hide() else cal.show(BotStateStore.calibration.value, autoDetect)
@@ -293,6 +345,7 @@ class BotForegroundService : Service() {
     }
 
     private fun openMainApp() {
+        mainHandler.post { appOverlayBlackScreen?.hide() }
         val intent = Intent(this, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
@@ -329,6 +382,20 @@ class BotForegroundService : Service() {
             it.copy(status = BotRunStatus.RUNNING, currentAction = "Đang kết nối ${backendMode.label}...")
         }
         updateNotification("CoC Auto đang chạy (${backendMode.label})")
+
+        // Optional automatic OLED Black Screen after a brief start delay
+        autoBlackScreenJob?.cancel()
+        val safetyCfg = BotStateStore.config.value.safety
+        if (safetyCfg.autoBlackScreenOnStart && canDrawAppOverlay()) {
+            val delayMs = safetyCfg.blackScreenAutoDelaySec.coerceIn(1, 60) * 1_000L
+            autoBlackScreenJob = serviceScope.launch {
+                kotlinx.coroutines.delay(delayMs)
+                val st = BotStateStore.runtime.value.status
+                if (st == BotRunStatus.RUNNING || st == BotRunStatus.WAITING_GAME) {
+                    setBlackScreenInternal(true)
+                }
+            }
+        }
 
         val execCtx = BotExecutionContext(
             appContext = applicationContext,
@@ -381,6 +448,8 @@ class BotForegroundService : Service() {
         if (wasRunningOrPaused || BotStateStore.runtime.value.lastStopReason.isBlank()) {
             BotStateStore.recordStopReason(reason, isError = isError)
         }
+        autoBlackScreenJob?.cancel()
+        autoBlackScreenJob = null
         botJob?.cancel()
         botJob = null
         releaseWakeLock()
@@ -400,17 +469,28 @@ class BotForegroundService : Service() {
     }
 
     private suspend fun captureDiagnosticFrame(): Bitmap? {
-        val adbBridge = bridgeManager.ensureConnected()
-        if (adbBridge != null) {
-            adbBridge.captureScreen()?.let { return it }
+        val blackActive = BlackScreenOverlayManager.isActive
+        if (blackActive) {
+            BlackScreenOverlayManager.setHiddenForCaptureSync(true)
+            kotlinx.coroutines.delay(28L)
         }
-        if (captureManager.isReady) {
-            captureManager.captureFrame(maxRetries = 3)?.let { return it }
+        try {
+            val adbBridge = bridgeManager.ensureConnected()
+            if (adbBridge != null) {
+                adbBridge.captureScreen()?.let { return it }
+            }
+            if (captureManager.isReady) {
+                captureManager.captureFrame(maxRetries = 3)?.let { return it }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                CocAccessibilityService.instance?.takeScreenshotBitmap()?.let { return it }
+            }
+            return null
+        } finally {
+            if (blackActive) {
+                BlackScreenOverlayManager.setHiddenForCaptureSync(false)
+            }
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            CocAccessibilityService.instance?.takeScreenshotBitmap()?.let { return it }
-        }
-        return null
     }
 
     private fun performAutoCalibration(
@@ -546,6 +626,14 @@ class BotForegroundService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
+        val blackScreenIntent = PendingIntent.getService(
+            this,
+            3,
+            Intent(this, BotForegroundService::class.java).setAction(ACTION_TOGGLE_BLACK_SCREEN),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val blackActionLabel = if (BotStateStore.runtime.value.blackScreenActive) "Mở màn hình" else "🌙 Màn đen"
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_coc_auto)
             .setContentTitle("CoC Auto Helper (ADB)")
@@ -553,6 +641,7 @@ class BotForegroundService : Service() {
             .setOngoing(true)
             .setContentIntent(openAppIntent)
             .addAction(0, "Chạy / Tạm dừng", toggleIntent)
+            .addAction(0, blackActionLabel, blackScreenIntent)
             .addAction(0, "Dừng hẳn", stopIntent)
             .build()
     }
@@ -575,6 +664,8 @@ class BotForegroundService : Service() {
 
         const val ACTION_START_ADB_BRIDGE = "com.cocauto.helper.ACTION_START_ADB_BRIDGE"
         const val ACTION_TOGGLE_FLOATING_HUD = "com.cocauto.helper.ACTION_TOGGLE_FLOATING_HUD"
+        const val ACTION_TOGGLE_BLACK_SCREEN = "com.cocauto.helper.ACTION_TOGGLE_BLACK_SCREEN"
+        const val ACTION_SET_BLACK_SCREEN = "com.cocauto.helper.ACTION_SET_BLACK_SCREEN"
         const val ACTION_START_PROJECTION = "com.cocauto.helper.ACTION_START_PROJECTION"
         const val ACTION_START_ACCESSIBILITY_ENGINE = "com.cocauto.helper.ACTION_START_ACCESSIBILITY_ENGINE"
         const val ACTION_TOGGLE_RUN_PAUSE = "com.cocauto.helper.ACTION_TOGGLE_RUN_PAUSE"
@@ -587,6 +678,7 @@ class BotForegroundService : Service() {
         const val EXTRA_SHOW_HUD = "extra_show_hud"
         const val EXTRA_OPEN_CALIBRATION = "extra_open_calibration"
         const val EXTRA_STOP_REASON = "extra_stop_reason"
+        const val EXTRA_BLACK_SCREEN_ENABLED = "extra_black_screen_enabled"
 
         @Volatile
         private var instance: BotForegroundService? = null
@@ -613,6 +705,29 @@ class BotForegroundService : Service() {
         fun toggleFloatingHud(context: Context) {
             val intent = Intent(context, BotForegroundService::class.java).apply {
                 action = ACTION_TOGGLE_FLOATING_HUD
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        fun toggleBlackScreen(context: Context) {
+            val intent = Intent(context, BotForegroundService::class.java).apply {
+                action = ACTION_TOGGLE_BLACK_SCREEN
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        fun setBlackScreen(context: Context, enabled: Boolean) {
+            val intent = Intent(context, BotForegroundService::class.java).apply {
+                action = ACTION_SET_BLACK_SCREEN
+                putExtra(EXTRA_BLACK_SCREEN_ENABLED, enabled)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)

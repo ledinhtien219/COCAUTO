@@ -45,10 +45,12 @@ class FloatingHudManager(
     private val onStopBot: () -> Unit,
     private val onToggleCalibration: () -> Unit,
     private val onOpenApp: () -> Unit,
+    private val onToggleBlackScreen: () -> Unit = {},
 ) {
     private var rootFrame: FrameLayout? = null
     private var compactPill: LinearLayout? = null
     private var compactPowerBtn: TextView? = null
+    private var compactBlackBtn: TextView? = null
     private var compactMenuBtn: TextView? = null
     private var panelContainer: LinearLayout? = null
     private var layoutParams: WindowManager.LayoutParams? = null
@@ -146,6 +148,19 @@ class FloatingHudManager(
                 } else {
                     onToggleRunPause()
                 }
+            }
+        }
+
+        // Attach drag + 1-tap OLED Black Screen on the [🌙] button
+        compactBlackBtn?.let { moonBtn ->
+            attachDragOrClick(
+                targetView = moonBtn,
+                root = root,
+                params = params,
+                touchSlop = touchSlop,
+            ) {
+                if (botPassThroughActive) return@attachDragOrClick
+                onToggleBlackScreen()
             }
         }
 
@@ -259,6 +274,19 @@ class FloatingHudManager(
         }
         compactPowerBtn = powerBtn
 
+        val moonBtn = TextView(context).apply {
+            text = "🌙"
+            setTextColor(Color.parseColor("#E6EDF3"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#1D2733"))
+                cornerRadius = dp(18).toFloat()
+            }
+        }
+        compactBlackBtn = moonBtn
+
         val menuBtn = TextView(context).apply {
             text = "⚙"
             setTextColor(Color.parseColor("#F5C451"))
@@ -274,6 +302,8 @@ class FloatingHudManager(
         compactMenuBtn = menuBtn
 
         wrapper.addView(powerBtn)
+        wrapper.addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(dp(4), 1) })
+        wrapper.addView(moonBtn)
         wrapper.addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(dp(4), 1) })
         wrapper.addView(menuBtn)
         return wrapper
@@ -291,6 +321,7 @@ class FloatingHudManager(
         rootFrame = null
         compactPill = null
         compactPowerBtn = null
+        compactBlackBtn = null
         compactMenuBtn = null
         panelContainer = null
         layoutParams = null
@@ -467,14 +498,20 @@ class FloatingHudManager(
             setPadding(0, dp(6), 0, 0)
         }
 
+        val btnMoon = makePillButton("🌙 Màn đen", "#212B38", dp) {
+            setExpanded(false)
+            onToggleBlackScreen()
+        }
         val btnApp = makePillButton("⚙ Cài đặt", "#30363D", dp) {
             setExpanded(false)
             onOpenApp()
         }
-        val btnHide = makePillButton("Ẩn nút nổi", "#30363D", dp) {
+        val btnHide = makePillButton("Ẩn nút", "#30363D", dp) {
             hide()
         }
 
+        row2.addView(btnMoon)
+        row2.addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(dp(6), 1) })
         row2.addView(btnApp)
         row2.addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(dp(6), 1) })
         row2.addView(btnHide)

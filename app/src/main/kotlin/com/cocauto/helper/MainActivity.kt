@@ -351,6 +351,7 @@ class MainActivity : ComponentActivity() {
                         onStartOrToggle = { handleStartOrToggle(permSummary) },
                         onStop = { BotForegroundService.stopBot(this@MainActivity, "Bạn đã bấm nút Dừng trong ứng dụng") },
                         onToggleFloatingIcon = { toggleFloatingIconOverlay() },
+                        onToggleBlackScreen = { toggleBlackScreenOverGame() },
                         onOpenCalibrationInGame = { openCalibrationOverGame() },
                         onTestBridge = {
                             viewModel.testActiveBridge { res ->
@@ -519,6 +520,19 @@ class MainActivity : ComponentActivity() {
         }
         Toast.makeText(this, "Hãy cấp quyền 'Hiển thị trên ứng dụng khác' để hiện icon nổi!", Toast.LENGTH_LONG).show()
         openOverlayPermissionSettings()
+    }
+
+    private fun toggleBlackScreenOverGame() {
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "Hãy cấp quyền 'Hiển thị trên ứng dụng khác' để dùng chế độ Màn hình đen!", Toast.LENGTH_LONG).show()
+            openOverlayPermissionSettings()
+            return
+        }
+        val turningOn = !BotStateStore.runtime.value.blackScreenActive
+        if (turningOn) {
+            launchClashOfClansIfInstalled()
+        }
+        BotForegroundService.setBlackScreen(this, turningOn)
     }
 
     private fun openCalibrationOverGame() {

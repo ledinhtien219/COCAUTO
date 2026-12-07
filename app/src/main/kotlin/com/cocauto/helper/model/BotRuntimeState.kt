@@ -146,6 +146,7 @@ data class BotRuntimeSnapshot(
     val mediaProjectionReady: Boolean = false,
     val calibrationOverlayVisible: Boolean = false,
     val floatingHudVisible: Boolean = false,
+    val blackScreenActive: Boolean = false,
     val stats: SessionStats = SessionStats(),
     val detectedQuests: List<GemQuestItem> = emptyList(),
     val activeQuestTarget: GemQuestItem? = null,

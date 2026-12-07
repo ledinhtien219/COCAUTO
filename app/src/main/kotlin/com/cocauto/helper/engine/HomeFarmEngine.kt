@@ -439,7 +439,9 @@ class HomeFarmEngine {
                             emptyTroopsSinceMs = null
                         }
                     }
-                    ctx.sleep(700L)
+                    // In OLED Black Screen mode, poll slightly calmer so panel stays pure black >90% of battle!
+                    val pollDelayMs = if (com.cocauto.helper.overlay.BlackScreenOverlayManager.isActive) 1_650L else 700L
+                    ctx.sleep(pollDelayMs)
                 }
             }
         }

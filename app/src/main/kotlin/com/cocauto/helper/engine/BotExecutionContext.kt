@@ -13,6 +13,7 @@ import com.cocauto.helper.model.CalibrationProfile
 import com.cocauto.helper.model.ControlBackendMode
 import com.cocauto.helper.model.LogLevel
 import com.cocauto.helper.model.NormPoint
+import com.cocauto.helper.overlay.BlackScreenOverlayManager
 import com.cocauto.helper.overlay.FloatingHudManager
 import com.cocauto.helper.service.CocAccessibilityService
 import com.cocauto.helper.service.ScreenCaptureManager
@@ -179,15 +180,18 @@ class BotExecutionContext(
         pixelPoints: List<Pair<Int, Int>>,
         block: () -> T,
     ): T {
-        val needsPassThrough = pixelPoints.any { (x, y) -> FloatingHudManager.overlapsPoint(x, y) }
-        if (!needsPassThrough) return block()
-        FloatingHudManager.setPassThroughSync(true)
+        val blackActive = BlackScreenOverlayManager.isActive
+        val hudOverlaps = pixelPoints.any { (x, y) -> FloatingHudManager.overlapsPoint(x, y) }
+        if (!blackActive && !hudOverlaps) return block()
+        if (blackActive) BlackScreenOverlayManager.setPassThroughSync(true)
+        if (hudOverlaps) FloatingHudManager.setPassThroughSync(true)
         try {
             delay(35L)
             return block()
         } finally {
             delay(45L)
-            FloatingHudManager.setPassThroughSync(false)
+            if (hudOverlaps) FloatingHudManager.setPassThroughSync(false)
+            if (blackActive) BlackScreenOverlayManager.setPassThroughSync(false)
         }
     }
 
@@ -196,8 +200,21 @@ class BotExecutionContext(
             val bridge = bridgeManager.ensureConnected() ?: return
             val (w, h) = bridge.lastCapturedPhysicalSize() ?: lastFrameSize ?: bridge.getScreenSize()
             ensureRunning()
-            // Single native pinchZoomOut call already executes 2 smooth pinches inside 1 JVM (~350ms total!)
-            bridge.pinchZoomOut(w, h)
+            // Pass through Black Screen overlay if active so 2-finger pinch reaches Clash of Clans!
+            val blackActive = BlackScreenOverlayManager.isActive
+            if (blackActive) {
+                BlackScreenOverlayManager.setPassThroughSync(true)
+                delay(35L)
+            }
+            try {
+                // Single native pinchZoomOut call already executes 2 smooth pinches inside 1 JVM (~350ms total!)
+                bridge.pinchZoomOut(w, h)
+            } finally {
+                if (blackActive) {
+                    delay(45L)
+                    BlackScreenOverlayManager.setPassThroughSync(false)
+                }
+            }
             return
         }
         val service = accessibility ?: return
@@ -238,20 +255,32 @@ class BotExecutionContext(
     }
 
     private suspend fun captureFrameActiveSource(): Bitmap? {
-        if (isAdbBridgeMode()) {
-            val bridge = bridgeManager.ensureConnected()
-            bridge?.captureScreen()?.let { return it }
-            // If capture failed (e.g. Wi-Fi -> 4G switched mid-run), re-run autoConnect once and retry
-            bridgeManager.autoConnect(reason = "phục hồi chụp màn hình", forceReconnect = true, logOnSuccess = true)
-            return bridgeManager.activeAdbBridge()?.captureScreen()
+        val blackActive = BlackScreenOverlayManager.isActive
+        if (blackActive) {
+            // Hide ONLY inner #000000 layer for 1 frame (keeping 1% brightness window visible -> zero flash!)
+            BlackScreenOverlayManager.setHiddenForCaptureSync(true)
+            delay(28L)
         }
-        if (captureManager.isReady) {
-            captureManager.captureFrame(maxRetries = 3)?.let { return it }
+        try {
+            if (isAdbBridgeMode()) {
+                val bridge = bridgeManager.ensureConnected()
+                bridge?.captureScreen()?.let { return it }
+                // If capture failed (e.g. Wi-Fi -> 4G switched mid-run), re-run autoConnect once and retry
+                bridgeManager.autoConnect(reason = "phục hồi chụp màn hình", forceReconnect = true, logOnSuccess = true)
+                return bridgeManager.activeAdbBridge()?.captureScreen()
+            }
+            if (captureManager.isReady) {
+                captureManager.captureFrame(maxRetries = 3)?.let { return it }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                accessibility?.takeScreenshotBitmap()?.let { return it }
+            }
+            return null
+        } finally {
+            if (blackActive) {
+                BlackScreenOverlayManager.setHiddenForCaptureSync(false)
+            }
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            accessibility?.takeScreenshotBitmap()?.let { return it }
-        }
-        return null
     }
 
     suspend fun launchClashOfClans(): Boolean {

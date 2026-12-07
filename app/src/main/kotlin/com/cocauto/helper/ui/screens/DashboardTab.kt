@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Cable
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Pause
@@ -96,6 +97,7 @@ fun DashboardTab(
     onStartOrToggle: () -> Unit,
     onStop: () -> Unit,
     onToggleFloatingIcon: () -> Unit,
+    onToggleBlackScreen: () -> Unit,
     onOpenCalibrationInGame: () -> Unit,
     onTestBridge: () -> Unit,
     onBridgeModeChanged: (ControlBackendMode) -> Unit,
@@ -304,6 +306,12 @@ fun DashboardTab(
                         color = ClashEmerald,
                     )
                 }
+                if (runtime.blackScreenActive || config.safety.autoBlackScreenOnStart) {
+                    StatusPill(
+                        text = if (runtime.blackScreenActive) "🌙 Màn đen BẬT" else "🌙 Tự màn đen",
+                        color = ClashSky,
+                    )
+                }
             }
 
             // Active Gem Quest #1 Target Card (live feedback when Gem Quest Radar identified a target!)
@@ -434,6 +442,36 @@ fun DashboardTab(
                     Spacer(modifier = Modifier.width(5.dp))
                     Text("Nhận diện", maxLines = 1)
                 }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onToggleBlackScreen,
+                modifier = Modifier.fillMaxWidth(),
+                enabled = permissions.overlayGranted,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (runtime.blackScreenActive) ClashEmerald else ClashSky.copy(alpha = 0.55f),
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.DarkMode,
+                    contentDescription = null,
+                    tint = if (runtime.blackScreenActive) ClashEmerald else ClashSky,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (runtime.blackScreenActive) {
+                        "Tắt màn hình đen tiết kiệm pin"
+                    } else {
+                        "Treo màn hình đen tiết kiệm pin (OLED)"
+                    },
+                    color = if (runtime.blackScreenActive) ClashEmerald else ClashSky,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
             }
         }
 
