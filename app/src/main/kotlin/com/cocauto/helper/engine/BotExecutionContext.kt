@@ -43,6 +43,7 @@ class BotExecutionContext(
     val ocrEngine: OcrEngine,
     val screenDetector: ScreenStateDetector,
     private val onSetHudHidden: (Boolean) -> Unit = {},
+    private val ignoreStopCheck: Boolean = false,
 ) {
     val config: BotConfig get() = BotStateStore.config.value
     val calibration: CalibrationProfile get() = BotStateStore.calibration.value
@@ -60,6 +61,7 @@ class BotExecutionContext(
 
     suspend fun ensureRunning() {
         currentCoroutineContext().ensureActive()
+        if (ignoreStopCheck) return
         while (BotStateStore.runtime.value.status == BotRunStatus.PAUSED ||
             BotStateStore.runtime.value.calibrationOverlayVisible
         ) {

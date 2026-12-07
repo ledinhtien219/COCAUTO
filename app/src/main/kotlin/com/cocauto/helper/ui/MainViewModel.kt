@@ -54,6 +54,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         BotStateStore.updateCalibration(storage.loadCalibration(dm.widthPixels, dm.heightPixels))
         BotStateStore.hydrateStats(storage.loadStats())
         BotStateStore.setStatsPersistListener { stats -> storage.saveStats(stats) }
+        val savedQuests = storage.loadDetectedQuests()
+        BotStateStore.hydrateDetectedQuests(
+            saved = savedQuests,
+            activeTarget = com.cocauto.helper.engine.GemQuestPlanner.pickActiveTarget(savedQuests, loadedConfig.questGem),
+        )
+        BotStateStore.setQuestsPersistListener { quests -> storage.saveDetectedQuests(quests) }
         lastObservedNetworkLabel = bridgeManager.detectNetworkLabel()
         BotStateStore.updateRuntime { it.copy(networkTypeLabel = lastObservedNetworkLabel) }
 
@@ -133,6 +139,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val updated = transform(BotStateStore.config.value)
         BotStateStore.updateConfig(updated)
         storage.saveConfig(updated)
+        // Re-rank & refresh active Gem quest target immediately when user tweaks any Quest setting!
+        val currentQuests = BotStateStore.runtime.value.detectedQuests
+        if (currentQuests.isNotEmpty()) {
+            val ranked = com.cocauto.helper.engine.GemQuestPlanner.rankQuests(currentQuests, updated.questGem)
+            val topTarget = com.cocauto.helper.engine.GemQuestPlanner.pickActiveTarget(ranked, updated.questGem)
+            BotStateStore.updateRuntime {
+                it.copy(detectedQuests = ranked, activeQuestTarget = topTarget)
+            }
+        }
+    }
+
+    fun toggleQuestEnabled(questId: String) {
+        updateConfig { cfg ->
+            val disabled = cfg.questGem.disabledQuestIds
+            val next = if (questId in disabled) disabled - questId else disabled + questId
+            cfg.copy(questGem = cfg.questGem.copy(disabledQuestIds = next))
+        }
+    }
+
+    fun clearDetectedQuests() {
+        BotStateStore.updateDetectedQuests(emptyList(), activeTarget = null, scannedAtMs = 0L)
     }
 
     fun applyAspectPreset(preset: AspectPreset) {

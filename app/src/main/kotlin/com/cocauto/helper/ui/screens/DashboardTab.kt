@@ -298,10 +298,53 @@ fun DashboardTab(
                     color = ClashGold,
                 )
                 if (config.questGem.enabled) {
+                    val questCount = runtime.detectedQuests.size
                     StatusPill(
-                        text = "Auto nhận Gem",
+                        text = if (questCount > 0) "Radar Gem ($questCount)" else "Auto nhận Gem",
                         color = ClashEmerald,
                     )
+                }
+            }
+
+            // Active Gem Quest #1 Target Card (live feedback when Gem Quest Radar identified a target!)
+            runtime.activeQuestTarget?.let { target ->
+                Spacer(modifier = Modifier.height(10.dp))
+                Card(
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0E2618)),
+                    border = BorderStroke(1.dp, ClashEmerald.copy(alpha = 0.50f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Mục tiêu Gem #1: ${target.title}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = ClashEmerald,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (target.gemReward > 0) {
+                                StatusPill(text = "+${target.gemReward} Gem", color = ClashGold)
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "${target.actionType.label} • Tiến độ ${target.currentProgress}/${target.targetProgress} (còn ${target.remaining} • ${target.progressPercent}%)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFD2F5DD),
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        LinearProgressIndicator(
+                            progress = { (target.progressPercent / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = ClashEmerald,
+                            trackColor = Color(0xFF1D3B28),
+                        )
+                    }
                 }
             }
 

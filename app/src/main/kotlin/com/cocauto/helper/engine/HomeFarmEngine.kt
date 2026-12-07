@@ -211,7 +211,30 @@ class HomeFarmEngine {
 
     private suspend fun searchForTargetBase(ctx: BotExecutionContext): LootReading? {
         val cfg = ctx.config.homeFarm
-        val maxNexts = cfg.maxNextCount.coerceIn(1, 200)
+        val activeQuest = BotStateStore.runtime.value.activeQuestTarget
+        val questBoost = GemQuestPlanner.shouldBoostHomeAttack(activeQuest, ctx.config.questGem)
+        val effectiveCfg = if (questBoost) {
+            cfg.copy(
+                minGold = (cfg.minGold / 2L).coerceAtLeast(0L),
+                minElixir = (cfg.minElixir / 2L).coerceAtLeast(0L),
+                minDarkElixir = (cfg.minDarkElixir / 2L).coerceAtLeast(0L),
+                minCombinedGoldElixir = (cfg.minCombinedGoldElixir / 2L).coerceAtLeast(0L),
+                attackWhenMaxNextReached = true,
+            )
+        } else {
+            cfg
+        }
+        val maxNexts = if (questBoost) {
+            cfg.maxNextCount.coerceIn(1, 8)
+        } else {
+            cfg.maxNextCount.coerceIn(1, 200)
+        }
+        if (questBoost && activeQuest != null) {
+            BotStateStore.log(
+                "🎯 Tăng tốc tìm nhà hoàn thành nhiệm vụ Gem '${activeQuest.title}' (${activeQuest.currentProgress}/${activeQuest.targetProgress}, +${activeQuest.gemReward} Gem)!",
+                LogLevel.INFO,
+            )
+        }
 
         for (attempt in 1..maxNexts) {
             ctx.ensureRunning()
@@ -305,13 +328,13 @@ class HomeFarmEngine {
                 LogLevel.INFO,
             )
 
-            val matched = ResourceParser.matchesLootFilter(loot, cfg)
+            val matched = ResourceParser.matchesLootFilter(loot, effectiveCfg)
             if (matched) {
                 return loot
             }
 
             if (attempt == maxNexts) {
-                return if (cfg.attackWhenMaxNextReached) {
+                return if (effectiveCfg.attackWhenMaxNextReached) {
                     BotStateStore.log("Đạt giới hạn $maxNexts lượt Next — tự động đánh luôn nhà hiện tại.", LogLevel.WARN)
                     loot
                 } else {

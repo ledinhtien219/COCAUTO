@@ -391,6 +391,85 @@ object ImageAnalyzer {
         return clustered
     }
 
+    /**
+     * Scans the outer playable grass perimeter of a zoomed-out village for respawnable obstacles
+     * (trees, bushes, fallen trunks, mushrooms, small stones) contrasting against flat grass.
+     * Always excludes HUD edges and dense outer forest trees outside the village border.
+     */
+    fun findClearableObstaclePoints(frame: Bitmap, maxPoints: Int = 6): List<NormPoint> {
+        if (frame.isRecycled || frame.width < 200 || frame.height < 120) return emptyList()
+
+        val hsv = FloatArray(3)
+        val scanLeft = (frame.width * 0.16f).toInt()
+        val scanRight = (frame.width * 0.84f).toInt()
+        val scanTop = (frame.height * 0.10f).toInt()
+        val scanBottom = (frame.height * 0.78f).toInt()
+        val step = (frame.width / 100).coerceIn(10, 24)
+
+        val candidates = mutableListOf<NormPoint>()
+        var y = scanTop
+        while (y < scanBottom) {
+            val ny = y.toFloat() / frame.height
+            var x = scanLeft
+            while (x < scanRight) {
+                val nx = x.toFloat() / frame.width
+                // Focus strictly on the outer diamond grass band around the village (where obstacles spawn!)
+                val diamondDist = abs(nx - 0.50f) / 0.34f + abs(ny - 0.45f) / 0.38f
+                val inOuterGrassBand = diamondDist in 0.52f..1.05f
+                val inHudCorner = (nx < 0.24f && ny < 0.24f) ||
+                    (nx > 0.72f && ny < 0.26f) ||
+                    (nx < 0.22f && ny > 0.70f) ||
+                    (nx > 0.76f && ny > 0.66f)
+                if (inOuterGrassBand && !inHudCorner) {
+                    Color.colorToHSV(frame.getPixel(x, y), hsv)
+                    val h = hsv[0]
+                    val s = hsv[1]
+                    val v = hsv[2]
+                    // Warm wooden trunks / red-brown mushrooms OR dense dark pine/bush foliage sitting on lighter grass
+                    val isTrunkOrMushroom = (h in 12f..42f && s in 0.32f..0.85f && v in 0.22f..0.72f)
+                    val isDarkFoliage = (h in 78f..135f && s in 0.42f..0.86f && v in 0.16f..0.42f)
+                    if ((isTrunkOrMushroom || isDarkFoliage) && isSurroundedByVillageGrass(frame, x, y, step * 2)) {
+                        candidates.add(NormPoint(nx, ny))
+                    }
+                }
+                x += step
+            }
+            y += step
+        }
+
+        val clustered = mutableListOf<NormPoint>()
+        for (hit in candidates) {
+            val nearExisting = clustered.any { existing ->
+                hypot((existing.x - hit.x).toDouble(), (existing.y - hit.y).toDouble()) < 0.065
+            }
+            if (!nearExisting) {
+                clustered.add(hit)
+                if (clustered.size >= maxPoints) break
+            }
+        }
+        return clustered
+    }
+
+    private fun isSurroundedByVillageGrass(frame: Bitmap, cx: Int, cy: Int, radius: Int): Boolean {
+        val offsets = arrayOf(
+            intArrayOf(-radius, 0),
+            intArrayOf(radius, 0),
+            intArrayOf(0, -radius),
+            intArrayOf(0, radius),
+        )
+        val hsv = FloatArray(3)
+        var grassNeighbors = 0
+        for (o in offsets) {
+            val px = (cx + o[0]).coerceIn(0, frame.width - 1)
+            val py = (cy + o[1]).coerceIn(0, frame.height - 1)
+            Color.colorToHSV(frame.getPixel(px, py), hsv)
+            if (hsv[0] in 68f..125f && hsv[1] in 0.28f..0.72f && hsv[2] in 0.44f..0.82f) {
+                grassNeighbors++
+            }
+        }
+        return grassNeighbors >= 2
+    }
+
     private fun hasBrightBubbleHalo(frame: Bitmap, cx: Int, cy: Int, radius: Int): Boolean {
         val offsets = arrayOf(
             intArrayOf(0, -radius),

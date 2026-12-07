@@ -383,7 +383,17 @@ class MainActivity : ComponentActivity() {
 
                     1 -> FarmTab(
                         config = config,
+                        runtime = runtime,
                         onUpdateConfig = { viewModel.updateConfig(it) },
+                        onScanGemQuestsNow = {
+                            BotForegroundService.runGemQuestScanNow(this@MainActivity) { summary ->
+                                runOnUiThread {
+                                    Toast.makeText(this@MainActivity, summary, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        },
+                        onToggleQuestEnabled = { questId -> viewModel.toggleQuestEnabled(questId) },
+                        onClearDetectedQuests = { viewModel.clearDetectedQuests() },
                     )
 
                     2 -> UpgradeTab(

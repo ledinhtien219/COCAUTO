@@ -80,10 +80,17 @@ class BotForegroundService : Service() {
         ocrEngine = OcrEngine()
         screenDetector = ScreenStateDetector(ocrEngine)
 
-        BotStateStore.updateConfig(configStorage.loadConfig())
+        val loadedCfg = configStorage.loadConfig()
+        BotStateStore.updateConfig(loadedCfg)
         BotStateStore.updateCalibration(configStorage.loadCalibration())
         BotStateStore.hydrateStats(configStorage.loadStats())
         BotStateStore.setStatsPersistListener { stats -> configStorage.saveStats(stats) }
+        val savedQuests = configStorage.loadDetectedQuests()
+        BotStateStore.hydrateDetectedQuests(
+            saved = savedQuests,
+            activeTarget = com.cocauto.helper.engine.GemQuestPlanner.pickActiveTarget(savedQuests, loadedCfg.questGem),
+        )
+        BotStateStore.setQuestsPersistListener { quests -> configStorage.saveDetectedQuests(quests) }
         createNotificationChannel()
         initAppOverlays()
     }
@@ -746,6 +753,57 @@ class BotForegroundService : Service() {
                     onResult(summary)
                 } finally {
                     if (!frame.isRecycled) frame.recycle()
+                    ocr.close()
+                }
+            }
+        }
+
+        /**
+         * On-demand Gem Quest Radar scan invoked from the UI ("🔍 Quét nhiệm vụ ngay").
+         * Connects via active ADB Bridge, switches to Clash of Clans if needed, scans Achievements
+         * (Home + Builder Base) and Season Challenges, updates [BotStateStore], and reports result.
+         */
+        fun runGemQuestScanNow(context: Context, onResult: (String) -> Unit) {
+            if (BotStateStore.runtime.value.questScanInProgress) {
+                onResult("Đang quét nhiệm vụ, vui lòng chờ vài giây...")
+                return
+            }
+            val appCtx = context.applicationContext
+            CoroutineScope(Dispatchers.Default).launch {
+                val storage = ConfigStorage(appCtx)
+                BotStateStore.setQuestsPersistListener { quests -> storage.saveDetectedQuests(quests) }
+                val sharedBridge = DeviceBridgeManager.getInstance(appCtx)
+                val activeBridge = sharedBridge.ensureConnected()
+                if (activeBridge == null) {
+                    onResult("Chưa kết nối được ADB — hãy kiểm tra cầu nối ADB rồi thử quét lại!")
+                    return@launch
+                }
+                val ocr = OcrEngine()
+                val detector = ScreenStateDetector(ocr)
+                val capture = ScreenCaptureManager(appCtx)
+                try {
+                    val ctx = BotExecutionContext(
+                        appContext = appCtx,
+                        bridgeManager = sharedBridge,
+                        captureManager = capture,
+                        ocrEngine = ocr,
+                        screenDetector = detector,
+                        onSetHudHidden = { hidden -> instance?.setAllHudsHidden(hidden) },
+                        ignoreStopCheck = true,
+                    )
+                    // Bring Clash of Clans to foreground cleanly if user tapped Scan from inside CoC Auto
+                    val fg = ctx.readForegroundPackage()
+                    if (fg != ScreenStateDetector.COC_PACKAGE) {
+                        ctx.launchClashOfClans()
+                        ctx.sleep(2_200L)
+                    }
+                    val engine = com.cocauto.helper.engine.AutoQuestGemEngine()
+                    val summary = engine.scanQuestsNow(ctx)
+                    onResult(summary)
+                } catch (e: Exception) {
+                    BotStateStore.updateRuntime { it.copy(questScanInProgress = false) }
+                    onResult("Lỗi khi quét nhiệm vụ: ${e.message ?: "Không rõ"}")
+                } finally {
                     ocr.close()
                 }
             }

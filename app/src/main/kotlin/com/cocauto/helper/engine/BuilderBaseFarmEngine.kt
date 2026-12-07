@@ -32,7 +32,11 @@ class BuilderBaseFarmEngine {
         ctx.sleep(2_400L)
     }
 
-    suspend fun runBuilderBaseCycle(ctx: BotExecutionContext, travelFromHome: Boolean) {
+    suspend fun runBuilderBaseCycle(
+        ctx: BotExecutionContext,
+        travelFromHome: Boolean,
+        overrideRounds: Int? = null,
+    ) {
         val cfg = ctx.config.builderBase
         if (travelFromHome) {
             switchToBuilderBase(ctx)
@@ -45,7 +49,7 @@ class BuilderBaseFarmEngine {
             tryActivateClockTower(ctx)
         }
 
-        val rounds = cfg.attacksPerCycle.coerceIn(1, 30)
+        val rounds = (overrideRounds ?: cfg.attacksPerCycle).coerceIn(1, 30)
         for (round in 1..rounds) {
             ctx.ensureRunning()
             BotStateStore.setAction("Nhà Thợ Xây: trận $round/$rounds", GameScreenState.BUILDER_BASE)

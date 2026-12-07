@@ -123,6 +123,7 @@ data class SessionStats(
     val labUpgradesStarted: Int = 0,
     val questsClaimed: Int = 0,
     val gemsEarned: Int = 0,
+    val obstaclesCleared: Int = 0,
     val reconnectRecoveries: Int = 0,
     val lastHomeResources: HomeResources = HomeResources(),
     val lastStorageFill: StorageFillLevels = StorageFillLevels(),
@@ -146,6 +147,10 @@ data class BotRuntimeSnapshot(
     val calibrationOverlayVisible: Boolean = false,
     val floatingHudVisible: Boolean = false,
     val stats: SessionStats = SessionStats(),
+    val detectedQuests: List<GemQuestItem> = emptyList(),
+    val activeQuestTarget: GemQuestItem? = null,
+    val lastQuestScanAtMs: Long = 0L,
+    val questScanInProgress: Boolean = false,
     val lastOcrTestSummary: String = "",
 )
 
@@ -183,8 +188,45 @@ object BotStateStore {
     @Volatile
     private var statsPersistListener: ((SessionStats) -> Unit)? = null
 
+    @Volatile
+    private var questsPersistListener: ((List<GemQuestItem>) -> Unit)? = null
+
     fun setStatsPersistListener(listener: (SessionStats) -> Unit) {
         statsPersistListener = listener
+    }
+
+    fun setQuestsPersistListener(listener: (List<GemQuestItem>) -> Unit) {
+        questsPersistListener = listener
+    }
+
+    fun hydrateDetectedQuests(saved: List<GemQuestItem>, activeTarget: GemQuestItem? = null) {
+        if (saved.isEmpty()) return
+        _runtime.update { current ->
+            if (current.detectedQuests.isNotEmpty()) {
+                current
+            } else {
+                current.copy(
+                    detectedQuests = saved,
+                    activeQuestTarget = activeTarget ?: current.activeQuestTarget,
+                    lastQuestScanAtMs = saved.maxOfOrNull { it.lastSeenAtMs } ?: current.lastQuestScanAtMs,
+                )
+            }
+        }
+    }
+
+    fun updateDetectedQuests(
+        quests: List<GemQuestItem>,
+        activeTarget: GemQuestItem?,
+        scannedAtMs: Long = System.currentTimeMillis(),
+    ) {
+        _runtime.update { current ->
+            current.copy(
+                detectedQuests = quests,
+                activeQuestTarget = activeTarget,
+                lastQuestScanAtMs = if (quests.isNotEmpty() || scannedAtMs > 0L) scannedAtMs else current.lastQuestScanAtMs,
+            )
+        }
+        runCatching { questsPersistListener?.invoke(quests) }
     }
 
     fun hydrateStats(saved: SessionStats) {

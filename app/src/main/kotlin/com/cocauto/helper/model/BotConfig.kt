@@ -184,12 +184,76 @@ data class UpdateConfig(
 }
 
 @Serializable
+enum class QuestPriorityMode(val label: String) {
+    CLOSEST_TO_COMPLETION("Gần xong nhất (%)"),
+    HIGHEST_GEM_REWARD("Nhiều Gem nhất"),
+    FEWEST_REMAINING("Ít lượt thiếu nhất"),
+}
+
+@Serializable
+enum class GemQuestSource(val label: String) {
+    HOME_ACHIEVEMENT("Thành tích Làng Chính"),
+    BUILDER_ACHIEVEMENT("Thành tích Thợ xây"),
+    SEASON_CHALLENGE("Thử thách Mùa"),
+}
+
+@Serializable
+enum class GemQuestActionType(val label: String) {
+    HOME_BATTLE("Đánh Làng Chính"),
+    BUILDER_BATTLE("Đánh Thợ xây"),
+    CLEAR_OBSTACLES("Dọn cây / đá"),
+    COLLECT_RESOURCES("Thu tài nguyên"),
+    UPGRADE_BUILDING("Nâng công trình"),
+    MANUAL_ONLY("Hội / Thủ công"),
+}
+
+@Serializable
+data class GemQuestItem(
+    val id: String,
+    val title: String,
+    val description: String = "",
+    val source: GemQuestSource = GemQuestSource.HOME_ACHIEVEMENT,
+    val actionType: GemQuestActionType = GemQuestActionType.MANUAL_ONLY,
+    val currentProgress: Long = 0L,
+    val targetProgress: Long = 1L,
+    val gemReward: Int = 0,
+    val claimableNow: Boolean = false,
+    val lastSeenAtMs: Long = 0L,
+) {
+    val remaining: Long get() = (targetProgress - currentProgress).coerceAtLeast(0L)
+    val progressPercent: Int
+        get() = when {
+            claimableNow -> 100
+            targetProgress <= 0L -> 0
+            else -> ((currentProgress * 100L) / targetProgress).toInt().coerceIn(0, 100)
+        }
+    val isAutoActionable: Boolean get() = actionType != GemQuestActionType.MANUAL_ONLY
+}
+
+@Serializable
 data class QuestGemConfig(
     val enabled: Boolean = true,
     val autoClaimAchievements: Boolean = true,
     val autoClaimSeasonRewards: Boolean = true,
     val autoConvertFullRewardsToGems: Boolean = true,
     val autoClearGemBox: Boolean = true,
+    val autoDetectQuests: Boolean = true,
+    val scanBuilderAchievements: Boolean = true,
+    val scanSeasonChallengesTab: Boolean = true,
+    val questPriorityMode: QuestPriorityMode = QuestPriorityMode.CLOSEST_TO_COMPLETION,
+    val enabledActionTypes: Set<GemQuestActionType> = setOf(
+        GemQuestActionType.HOME_BATTLE,
+        GemQuestActionType.BUILDER_BATTLE,
+        GemQuestActionType.CLEAR_OBSTACLES,
+        GemQuestActionType.COLLECT_RESOURCES,
+    ),
+    val disabledQuestIds: Set<String> = emptySet(),
+    val autoClearObstacles: Boolean = true,
+    val maxObstacleClearCost: Long = 10_000L,
+    val maxObstaclesPerCycle: Int = 2,
+    val autoSwitchVillageForQuests: Boolean = true,
+    val boostNearCompleteHomeQuests: Boolean = true,
+    val nearCompleteThresholdPercent: Int = 75,
     val checkIntervalMinutes: Int = 10,
 )
 

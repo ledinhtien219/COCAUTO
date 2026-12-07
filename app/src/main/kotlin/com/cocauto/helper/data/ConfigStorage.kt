@@ -3,6 +3,7 @@ package com.cocauto.helper.data
 import android.content.Context
 import com.cocauto.helper.model.BotConfig
 import com.cocauto.helper.model.CalibrationProfile
+import com.cocauto.helper.model.GemQuestItem
 import com.cocauto.helper.model.SessionStats
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -24,6 +25,7 @@ class ConfigStorage(context: Context) {
     private val configFile = File(appContext.filesDir, "coc_bot_config.json")
     private val calibrationFile = File(appContext.filesDir, "coc_calibration.json")
     private val statsFile = File(appContext.filesDir, "coc_session_stats.json")
+    private val questsFile = File(appContext.filesDir, "coc_detected_quests.json")
 
     private val json = Json {
         prettyPrint = true
@@ -134,6 +136,22 @@ class ConfigStorage(context: Context) {
     fun saveStats(stats: SessionStats) {
         runCatching {
             statsFile.writeText(json.encodeToString(stats))
+        }
+    }
+
+    fun loadDetectedQuests(): List<GemQuestItem> {
+        return runCatching {
+            if (questsFile.exists()) {
+                json.decodeFromString<List<GemQuestItem>>(questsFile.readText())
+            } else {
+                emptyList()
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveDetectedQuests(quests: List<GemQuestItem>) {
+        runCatching {
+            questsFile.writeText(json.encodeToString(quests))
         }
     }
 

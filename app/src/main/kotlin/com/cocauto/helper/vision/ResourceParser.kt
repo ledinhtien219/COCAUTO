@@ -982,9 +982,82 @@ object ResourceParser {
             norm.contains("rewards")
     }
 
+    fun isChallengesTabText(raw: String): Boolean {
+        val norm = normalizeForMatch(raw)
+        return norm == "thu thach" ||
+            norm == "challenges" ||
+            norm.startsWith("thu thach") ||
+            norm.startsWith("challenges")
+    }
+
+    fun isBuilderBaseProfileTabText(raw: String): Boolean {
+        val norm = normalizeForMatch(raw)
+        return norm.contains("can cu tho xay") || norm.contains("builder base")
+    }
+
     fun isGemBoxLabelText(raw: String): Boolean {
         val norm = normalizeForMatch(raw)
         return norm.contains("hop ngoc") || norm.contains("gem box")
+    }
+
+    /**
+     * Protects limited seasonal / anniversary / collector obstacles (Clashiversary Cakes,
+     * Halloween Cauldrons, Christmas Trees, Statues, Flags) so auto-clearing NEVER destroys them!
+     */
+    fun isSpecialProtectedObstacleText(raw: String): Boolean {
+        val norm = normalizeForMatch(raw)
+        return norm.contains("banh") ||
+            norm.contains("cake") ||
+            norm.contains("ky niem") ||
+            norm.contains("anniversary") ||
+            norm.contains("sinh nhat") ||
+            norm.contains("birthday") ||
+            norm.contains("halloween") ||
+            norm.contains("noel") ||
+            norm.contains("giang sinh") ||
+            norm.contains("christmas") ||
+            norm.contains("clashmas") ||
+            norm.contains("tet") ||
+            norm.contains("lunar") ||
+            norm.contains("tuong") ||
+            norm.contains("statue") ||
+            norm.contains("dac biet") ||
+            norm.contains("special") ||
+            norm.contains("su kien") ||
+            norm.contains("event") ||
+            norm.contains("spooky") ||
+            norm.contains("cauldron") ||
+            norm.contains("flag") ||
+            norm.contains("co ")
+    }
+
+    /**
+     * Recognizes regular respawnable Clash of Clans obstacles (trees, bushes, trunks, mushrooms, rocks)
+     * that award 0..6 free Gems and advance the "Nice and Tidy / Người dọn vườn" achievement.
+     */
+    fun isRegularClearableObstacleText(raw: String): Boolean {
+        val norm = normalizeForMatch(raw)
+        if (norm.isBlank() || isSpecialProtectedObstacleText(norm)) return false
+        return norm.contains("cay") ||
+            norm.contains("tree") ||
+            norm.contains("bui") ||
+            norm.contains("bush") ||
+            norm.contains("than cay") ||
+            norm.contains("trunk") ||
+            norm.contains("goc cay") ||
+            norm.contains("stump") ||
+            norm.contains("nam") ||
+            norm.contains("mushroom") ||
+            norm.contains("thong") ||
+            norm.contains("pine") ||
+            norm.contains("da ") ||
+            norm.startsWith("da") ||
+            norm.contains("tang da") ||
+            norm.contains("stone") ||
+            norm.contains("rock") ||
+            norm.contains("co dai") ||
+            norm.contains("tall grass") ||
+            isGemBoxLabelText(norm)
     }
 
     fun isRemoveObstacleButtonText(raw: String): Boolean {

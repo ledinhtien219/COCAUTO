@@ -7,32 +7,43 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Diamond
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.HomeRepairService
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.MilitaryTech
+import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -44,12 +55,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.cocauto.helper.engine.GemQuestPlanner
 import com.cocauto.helper.model.BotConfig
+import com.cocauto.helper.model.BotRuntimeSnapshot
 import com.cocauto.helper.model.DeployEdge
 import com.cocauto.helper.model.DeployStrategyType
 import com.cocauto.helper.model.FullStorageAction
 import com.cocauto.helper.model.FullStorageCondition
+import com.cocauto.helper.model.GemQuestActionType
+import com.cocauto.helper.model.GemQuestItem
 import com.cocauto.helper.model.LootMatchMode
+import com.cocauto.helper.model.QuestPriorityMode
 import com.cocauto.helper.ui.components.ExpandableSectionCard
 import com.cocauto.helper.ui.components.IntNumberField
 import com.cocauto.helper.ui.components.LongNumberField
@@ -58,6 +74,7 @@ import com.cocauto.helper.ui.components.SettingDivider
 import com.cocauto.helper.ui.components.SettingGroupLabel
 import com.cocauto.helper.ui.components.SettingSwitchRow
 import com.cocauto.helper.ui.components.SingleChoiceChipRow
+import com.cocauto.helper.ui.components.StatusPill
 import com.cocauto.helper.ui.theme.ClashElixir
 import com.cocauto.helper.ui.theme.ClashEmerald
 import com.cocauto.helper.ui.theme.ClashGold
@@ -68,7 +85,11 @@ import com.cocauto.helper.ui.theme.TextSecondary
 @Composable
 fun FarmTab(
     config: BotConfig,
+    runtime: BotRuntimeSnapshot,
     onUpdateConfig: ((BotConfig) -> BotConfig) -> Unit,
+    onScanGemQuestsNow: () -> Unit,
+    onToggleQuestEnabled: (String) -> Unit,
+    onClearDetectedQuests: () -> Unit,
 ) {
     val home = config.homeFarm
     val quest = config.questGem
@@ -272,19 +293,27 @@ fun FarmTab(
             }
         }
 
-        // 1.5. AUTO QUEST & FREE GEM COLLECTOR
+        // 1.5. SMART GEM QUEST RADAR & AUTO-HUNTER
+        val rankedQuests = GemQuestPlanner.rankQuests(runtime.detectedQuests, quest)
+        val activeTargetId = runtime.activeQuestTarget?.id
+        var showAllDetectedQuests by rememberSaveable { mutableStateOf(false) }
+
         ExpandableSectionCard(
-            title = "Auto Nhiệm vụ & Nhận Gem",
-            subtitle = "Tự nhận Gem Thành tích, thưởng Thử thách Mùa miễn phí & dọn Hộp Ngọc (+25 Gem)",
+            title = "Nhận diện & Cày Nhiệm vụ nhận Gem",
+            subtitle = "Quét tiến độ Thành tích (2 làng) + Thử thách Mùa, dọn cây & ưu tiên mốc sắp xong",
             icon = Icons.Default.Diamond,
             accentColor = if (quest.enabled) ClashEmerald else TextSecondary,
-            badgeText = if (quest.enabled) "Bật • ${quest.checkIntervalMinutes}p" else "Đang tắt",
+            badgeText = when {
+                !quest.enabled -> "Đang tắt"
+                rankedQuests.isNotEmpty() -> "${rankedQuests.size} NV • ${quest.checkIntervalMinutes}p"
+                else -> "Bật • ${quest.checkIntervalMinutes}p"
+            },
             badgeColor = if (quest.enabled) ClashEmerald else TextSecondary,
-            initiallyExpanded = false,
+            initiallyExpanded = true,
         ) {
             SettingSwitchRow(
-                title = "Bật Auto làm & nhận thưởng Gem",
-                subtitle = "Tuyệt đối chỉ bấm nút xanh miễn phí — không bao giờ mua Vé Vàng hay tiêu Gem",
+                title = "Bật Auto nhận diện & cày Nhiệm vụ Gem",
+                subtitle = "Chỉ làm hành động miễn phí — tuyệt đối không mua Vé Vàng hay tiêu Gem",
                 checked = quest.enabled,
                 onCheckedChange = { v -> onUpdateConfig { it.copy(questGem = it.questGem.copy(enabled = v)) } },
             )
@@ -292,18 +321,237 @@ fun FarmTab(
             AnimatedVisibility(visible = quest.enabled) {
                 Column {
                     SettingDivider()
+
+                    // On-demand Quest Radar Scan + Clear controls
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Button(
+                            onClick = onScanGemQuestsNow,
+                            enabled = !runtime.questScanInProgress,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ClashEmerald,
+                                contentColor = Color(0xFF071A0A),
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            if (runtime.questScanInProgress) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color(0xFF071A0A),
+                                )
+                            } else {
+                                Icon(Icons.Default.Radar, contentDescription = null, modifier = Modifier.size(18.dp))
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (runtime.questScanInProgress) "Đang quét nhiệm vụ..." else "Quét nhiệm vụ ngay",
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        if (rankedQuests.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = onClearDetectedQuests,
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            ) {
+                                Icon(Icons.Default.DeleteSweep, contentDescription = "Xóa danh sách", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+
+                    // Live Detected Quest List (with per-quest Enable/Disable toggle!)
+                    Spacer(modifier = Modifier.height(10.dp))
+                    if (rankedQuests.isEmpty()) {
+                        Card(
+                            shape = RoundedCornerShape(10.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFF151C24)),
+                            border = BorderStroke(1.dp, Color(0xFF283442)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Chưa có dữ liệu nhiệm vụ. Bấm 'Quét nhiệm vụ ngay' (hoặc chạy Auto) để đọc tiến độ Thành tích Làng Chính, Căn cứ Thợ xây & Thử thách Mùa.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    } else {
+                        val totalGemsAvailable = rankedQuests.sumOf { it.gemReward }
+                        val actionableCount = rankedQuests.count { it.isAutoActionable }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Danh sách đã nhận diện (${rankedQuests.size} mục • $actionableCount tự cày)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = ClashSky,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (totalGemsAvailable > 0) {
+                                StatusPill(text = "+$totalGemsAvailable Gem", color = ClashGold)
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        val visibleQuests = if (showAllDetectedQuests) rankedQuests else rankedQuests.take(5)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            visibleQuests.forEach { item ->
+                                DetectedGemQuestCard(
+                                    item = item,
+                                    isTopTarget = item.id == activeTargetId,
+                                    isEnabledByUser = item.id !in quest.disabledQuestIds && item.actionType in quest.enabledActionTypes,
+                                    onToggle = { onToggleQuestEnabled(item.id) },
+                                )
+                            }
+                        }
+
+                        if (rankedQuests.size > 5) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showAllDetectedQuests = !showAllDetectedQuests }
+                                    .padding(top = 6.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = if (showAllDetectedQuests) "Thu gọn danh sách" else "Xem thêm ${rankedQuests.size - 5} nhiệm vụ khác",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = ClashSky,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Icon(
+                                    imageVector = if (showAllDetectedQuests) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = null,
+                                    tint = ClashSky,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    // Priority Ordering Selector
+                    SettingDivider()
+                    SettingGroupLabel("Thứ tự ưu tiên cày nhiệm vụ nhận Gem:")
+                    SingleChoiceChipRow(
+                        options = listOf(
+                            QuestPriorityMode.CLOSEST_TO_COMPLETION to "Sắp xong nhất (%)",
+                            QuestPriorityMode.HIGHEST_GEM_REWARD to "Nhiều Gem nhất",
+                            QuestPriorityMode.FEWEST_REMAINING to "Ít lượt thiếu nhất",
+                        ),
+                        selected = quest.questPriorityMode,
+                        onSelect = { mode -> onUpdateConfig { it.copy(questGem = it.questGem.copy(questPriorityMode = mode)) } },
+                    )
+
+                    // Action Category Customization Chips
+                    SettingGroupLabel("Nhóm nhiệm vụ cho phép Bot tự cày:")
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        listOf(
+                            GemQuestActionType.HOME_BATTLE to "Đánh Làng Chính",
+                            GemQuestActionType.BUILDER_BATTLE to "Đánh Thợ xây",
+                            GemQuestActionType.CLEAR_OBSTACLES to "Dọn cây / đá",
+                            GemQuestActionType.COLLECT_RESOURCES to "Thu tài nguyên",
+                        ).forEach { (actionType, label) ->
+                            val selected = actionType in quest.enabledActionTypes
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    val next = if (selected) {
+                                        quest.enabledActionTypes - actionType
+                                    } else {
+                                        quest.enabledActionTypes + actionType
+                                    }
+                                    onUpdateConfig { it.copy(questGem = it.questGem.copy(enabledActionTypes = next)) }
+                                },
+                                label = { Text(label) },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = ClashEmerald.copy(alpha = 0.22f),
+                                    selectedLabelColor = ClashEmerald,
+                                ),
+                            )
+                        }
+                    }
+
+                    // Cross-Village Hunting & Near-Complete Boost
+                    SettingDivider()
                     SettingSwitchRow(
-                        title = "Nhận Gem từ Thành tích (Hồ sơ → Thành tích)",
-                        subtitle = "Tự mở hồ sơ, cuộn và bấm mọi nút Nhận thưởng (+5 đến +2.000 Gem)",
+                        title = "Tự chuyển Nhà Chính ↔ Nhà Thợ xây cày Gem",
+                        subtitle = "Khi nhiệm vụ ưu tiên #1 ở Nhà Thợ xây, tự đi thuyền sang đánh xong rồi quay lại",
+                        checked = quest.autoSwitchVillageForQuests,
+                        onCheckedChange = { v -> onUpdateConfig { it.copy(questGem = it.questGem.copy(autoSwitchVillageForQuests = v)) } },
+                    )
+                    SettingDivider()
+                    SettingSwitchRow(
+                        title = "Tăng tốc đánh khi nhiệm vụ sắp cán mốc (≥ ${quest.nearCompleteThresholdPercent}%)",
+                        subtitle = "Tạm nới nhẹ điều kiện lọc nhà (tối đa 8 Next) để đánh nốt vài trận lấy Gem ngay",
+                        checked = quest.boostNearCompleteHomeQuests,
+                        onCheckedChange = { v -> onUpdateConfig { it.copy(questGem = it.questGem.copy(boostNearCompleteHomeQuests = v)) } },
+                    )
+
+                    // Obstacle Clearing Customization (Trees/Bushes/Rocks -> Nice and Tidy + 0..6 Gems!)
+                    SettingDivider()
+                    SettingSwitchRow(
+                        title = "Tự dọn cây / bụi / đá kiếm Gem (Người dọn vườn)",
+                        subtitle = "Chỉ dọn cây thường khi có Thợ rảnh — bảo vệ vật phẩm sự kiện & không tiêu Gem",
+                        checked = quest.autoClearObstacles,
+                        onCheckedChange = { v -> onUpdateConfig { it.copy(questGem = it.questGem.copy(autoClearObstacles = v)) } },
+                    )
+                    if (quest.autoClearObstacles) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LongNumberField(
+                                label = "Giá dọn tối đa",
+                                value = quest.maxObstacleClearCost,
+                                onValueChange = { v -> onUpdateConfig { it.copy(questGem = it.questGem.copy(maxObstacleClearCost = v.coerceIn(250L, 100_000L))) } },
+                                modifier = Modifier.weight(1f),
+                            )
+                            IntNumberField(
+                                label = "Cây / chu kỳ",
+                                value = quest.maxObstaclesPerCycle,
+                                min = 1,
+                                max = 5,
+                                onValueChange = { v -> onUpdateConfig { it.copy(questGem = it.questGem.copy(maxObstaclesPerCycle = v)) } },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    // Scanning & Claiming Controls
+                    SettingDivider()
+                    SettingSwitchRow(
+                        title = "Quét & nhận Thành tích Làng Chính (+5 → +2.000 Gem)",
                         checked = quest.autoClaimAchievements,
                         onCheckedChange = { v -> onUpdateConfig { it.copy(questGem = it.questGem.copy(autoClaimAchievements = v)) } },
                     )
                     SettingDivider()
                     SettingSwitchRow(
-                        title = "Nhận thưởng Thử thách Mùa (Miễn phí)",
-                        subtitle = "Tự mở mục Thử thách khi có chấm đỏ, nhận các mốc miễn phí",
+                        title = "Quét thêm Thành tích Căn cứ Thợ xây",
+                        subtitle = "Tự chuyển sang tab Căn cứ Thợ xây trong Hồ sơ để đọc & nhận Gem",
+                        checked = quest.scanBuilderAchievements,
+                        onCheckedChange = { v -> onUpdateConfig { it.copy(questGem = it.questGem.copy(scanBuilderAchievements = v)) } },
+                    )
+                    SettingDivider()
+                    SettingSwitchRow(
+                        title = "Quét & nhận thưởng Thử thách Mùa (Miễn phí)",
+                        subtitle = "Đọc nhiệm vụ đang mở trên tab Thử thách và nhận quà miễn phí ở Phần thưởng",
                         checked = quest.autoClaimSeasonRewards,
-                        onCheckedChange = { v -> onUpdateConfig { it.copy(questGem = it.questGem.copy(autoClaimSeasonRewards = v)) } },
+                        onCheckedChange = { v ->
+                            onUpdateConfig {
+                                it.copy(questGem = it.questGem.copy(autoClaimSeasonRewards = v, scanSeasonChallengesTab = v))
+                            }
+                        },
                     )
                     SettingDivider()
                     SettingSwitchRow(
@@ -321,7 +569,7 @@ fun FarmTab(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     IntNumberField(
-                        label = "Chu kỳ kiểm tra nhiệm vụ & Hộp Ngọc",
+                        label = "Chu kỳ quét lại nhiệm vụ & dọn cây",
                         value = quest.checkIntervalMinutes,
                         min = 2,
                         max = 120,
@@ -742,6 +990,101 @@ fun FarmTab(
                 min = 1,
                 max = 20,
                 onValueChange = { v -> onUpdateConfig { it.copy(safety = it.safety.copy(homeCyclesBeforeBuilderBase = v)) } },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DetectedGemQuestCard(
+    item: GemQuestItem,
+    isTopTarget: Boolean,
+    isEnabledByUser: Boolean,
+    onToggle: () -> Unit,
+) {
+    val accent = when {
+        item.claimableNow -> ClashEmerald
+        isTopTarget -> ClashGold
+        item.isAutoActionable && isEnabledByUser -> ClashSky
+        else -> TextSecondary
+    }
+    val containerColor = when {
+        item.claimableNow -> Color(0xFF0E2918)
+        isTopTarget -> Color(0xFF241E0E)
+        else -> Color(0xFF151C24)
+    }
+
+    Card(
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = containerColor),
+        border = BorderStroke(if (isTopTarget || item.claimableNow) 1.2.dp else 1.dp, accent.copy(alpha = 0.55f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isTopTarget) ClashGold else Color(0xFFEAF2FA),
+                    )
+                    if (item.description.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = item.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                            maxLines = 2,
+                        )
+                    }
+                }
+                if (item.isAutoActionable && !item.claimableNow) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Switch(
+                        checked = isEnabledByUser,
+                        onCheckedChange = { onToggle() },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color(0xFF061B0D),
+                            checkedTrackColor = ClashEmerald,
+                        ),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (item.claimableNow) {
+                    StatusPill(text = "Nhận ngay", color = ClashEmerald)
+                } else if (isTopTarget) {
+                    StatusPill(text = "Ưu tiên #1", color = ClashGold)
+                }
+                if (item.gemReward > 0) {
+                    StatusPill(text = "+${item.gemReward} Gem", color = ClashEmerald)
+                }
+                StatusPill(
+                    text = item.actionType.label,
+                    color = if (item.isAutoActionable) ClashSky else TextSecondary,
+                )
+                StatusPill(
+                    text = "${item.currentProgress}/${item.targetProgress} (${item.progressPercent}%)",
+                    color = accent,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            LinearProgressIndicator(
+                progress = { (item.progressPercent / 100f).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth(),
+                color = accent,
+                trackColor = Color(0xFF232E3B),
             )
         }
     }

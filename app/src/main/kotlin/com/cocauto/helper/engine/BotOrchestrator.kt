@@ -161,10 +161,23 @@ class BotOrchestrator(
                     }
                 }
 
-                // Step 3: Run mode-specific automation cycle
+                // Step 3: Run mode-specific automation cycle (with cross-village Gem Quest awareness!)
                 when (ctx.config.runMode) {
                     BotRunMode.HOME_ONLY -> {
                         executeHomeCycle(ctx)
+                        val questTarget = GemQuestPlanner.pickActiveTarget(
+                            BotStateStore.runtime.value.detectedQuests,
+                            ctx.config.questGem,
+                        )
+                        BotStateStore.updateRuntime { it.copy(activeQuestTarget = questTarget) }
+                        if (GemQuestPlanner.shouldSwitchToBuilderBase(questTarget, ctx.config.questGem) && questTarget != null) {
+                            val rounds = GemQuestPlanner.recommendedBuilderRounds(questTarget)
+                            BotStateStore.log(
+                                "🎯 Tự sang Nhà Thợ Xây ($rounds trận) để cày nhiệm vụ Gem '${questTarget.title}' (${questTarget.currentProgress}/${questTarget.targetProgress}, +${questTarget.gemReward} Gem)!",
+                                LogLevel.SUCCESS,
+                            )
+                            builderBaseEngine.runBuilderBaseCycle(ctx, travelFromHome = true, overrideRounds = rounds)
+                        }
                     }
 
                     BotRunMode.BUILDER_BASE_ONLY -> {
@@ -174,8 +187,21 @@ class BotOrchestrator(
                     BotRunMode.ALTERNATE_BOTH -> {
                         executeHomeCycle(ctx)
                         completedHomeCycles++
+                        val questTarget = GemQuestPlanner.pickActiveTarget(
+                            BotStateStore.runtime.value.detectedQuests,
+                            ctx.config.questGem,
+                        )
+                        BotStateStore.updateRuntime { it.copy(activeQuestTarget = questTarget) }
                         val interval = ctx.config.safety.homeCyclesBeforeBuilderBase.coerceAtLeast(1)
-                        if (ctx.config.builderBase.enabled && completedHomeCycles % interval == 0) {
+                        val questNeedsBuilder = GemQuestPlanner.shouldSwitchToBuilderBase(questTarget, ctx.config.questGem)
+                        if (questNeedsBuilder && questTarget != null) {
+                            val rounds = GemQuestPlanner.recommendedBuilderRounds(questTarget)
+                            BotStateStore.log(
+                                "🎯 Ưu tiên sang Nhà Thợ Xây ($rounds trận) cày nhiệm vụ Gem '${questTarget.title}' (${questTarget.currentProgress}/${questTarget.targetProgress})!",
+                                LogLevel.SUCCESS,
+                            )
+                            builderBaseEngine.runBuilderBaseCycle(ctx, travelFromHome = true, overrideRounds = rounds)
+                        } else if (ctx.config.builderBase.enabled && completedHomeCycles % interval == 0) {
                             builderBaseEngine.runBuilderBaseCycle(ctx, travelFromHome = true)
                         }
                     }
