@@ -147,6 +147,22 @@ class ScreenStateDetector(
             )
         }
 
+        // 2.5. Builder Base Battle (BOTH Prep phase BEFORE first troop drop AND Active battle!):
+        //      Displays "Bên phòng thủ" / "Bên tấn công" ("Defender" / "Attacker") at top corners.
+        //      Note: During Prep phase there is NO "Đầu hàng" button yet, so this MUST run before `endLine`!
+        val isBuilderBaseBattle = lines.any { line ->
+            line.bounds.centerY < 0.16f &&
+                ResourceParser.normalizeForMatch(line.text).let { n ->
+                    n.contains("ben phong thu") ||
+                        n.contains("ben tan cong") ||
+                        n.contains("defender") ||
+                        n.contains("attacker")
+                }
+        }
+        if (isBuilderBaseBattle) {
+            return ScreenAnalysis(GameScreenState.BATTLE_ACTIVE, calibration.endBattleButton, "BuilderBaseBattle", fullLines = lines)
+        }
+
         // 3. Battle Scout ("Tiếp theo" / "Next" at bottom-right) — also pre-parse top-left enemy loot in 0ms!
         val nextLine = lines.firstOrNull {
             it.bounds.centerX > 0.74f &&
@@ -190,20 +206,6 @@ class ScreenStateDetector(
                     (line.text.contains("%") ||
                         ResourceParser.normalizeForMatch(line.text).contains("thiet hai") ||
                         ResourceParser.normalizeForMatch(line.text).contains("damage"))
-            }
-            // Builder Base battles display "Bên phòng thủ" / "Bên tấn công" ("Defender" / "Attacker") at the top
-            // and NEVER have a "Next" button -> ALWAYS classify as BATTLE_ACTIVE so HomeFarmEngine never hijacks them!
-            val isBuilderBaseBattle = lines.any { line ->
-                line.bounds.centerY < 0.16f &&
-                    ResourceParser.normalizeForMatch(line.text).let { n ->
-                        n.contains("ben phong thu") ||
-                            n.contains("ben tan cong") ||
-                            n.contains("defender") ||
-                            n.contains("attacker")
-                    }
-            }
-            if (isBuilderBaseBattle) {
-                return ScreenAnalysis(GameScreenState.BATTLE_ACTIVE, endLine.center, "BuilderBaseBattle", fullLines = lines)
             }
             val hasScoutCountdown = ResourceParser.normalizeForMatch(topLeftText).let { n ->
                 n.contains("bat dau sau") || n.contains("battle starts")

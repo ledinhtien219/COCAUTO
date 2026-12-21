@@ -325,11 +325,12 @@ class BuilderBaseFarmEngine {
         } ?: (emptyList<com.cocauto.helper.vision.DetectedTroopCard>() to cal.edgePoints(cfg.deployEdge, count = 6))
 
         BotStateStore.setAction("Thả quân Nhà Thợ Xây (${liveCards.size} ô)...", GameScreenState.BATTLE_ACTIVE)
+        // Tap upper-middle portrait (y = 0.880f) so we NEVER hit Builder Base's bottom-right [↓↑] swap icon!
         val deploySlots: List<NormPoint> = if (liveCards.isNotEmpty()) {
-            liveCards.map { it.tapPoint }
+            liveCards.map { NormPoint(it.tapPoint.x, 0.880f) }
         } else {
             val total = (cfg.troopSlotCount + 1).coerceIn(4, 8)
-            (1..total).map { cal.troopSlotPoint(it, total) }
+            (1..total).map { NormPoint(cal.troopSlotPoint(it, total).x, 0.880f) }
         }
 
         for ((idx, slotPt) in deploySlots.withIndex()) {
