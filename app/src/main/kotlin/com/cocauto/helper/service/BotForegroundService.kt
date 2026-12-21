@@ -170,6 +170,11 @@ class BotForegroundService : Service() {
                 setBlackScreenInternal(enabled)
             }
 
+            ACTION_SCAN_GEM_QUESTS -> {
+                enterForeground("Đang quét toàn bộ Thành tích nhận Gem...", useMediaProjectionType = false)
+                performGemQuestScanInForeground()
+            }
+
             ACTION_START_PROJECTION -> {
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
                 val resultData = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -562,6 +567,57 @@ class BotForegroundService : Service() {
         }
     }
 
+    private fun performGemQuestScanInForeground() {
+        if (BotStateStore.runtime.value.questScanInProgress) {
+            pendingQuestScanCallback?.invoke("Đang quét nhiệm vụ, vui lòng chờ vài giây...")
+            pendingQuestScanCallback = null
+            return
+        }
+        acquireWakeLockIfNeeded()
+        serviceScope.launch {
+            val callback = pendingQuestScanCallback
+            pendingQuestScanCallback = null
+            val wasBotRunning = botJob?.isActive == true
+            try {
+                val activeBridge = bridgeManager.ensureConnected()
+                if (activeBridge == null) {
+                    callback?.invoke("Chưa kết nối được ADB — hãy kiểm tra cầu nối ADB rồi thử quét lại!")
+                    return@launch
+                }
+                val ctx = BotExecutionContext(
+                    appContext = applicationContext,
+                    bridgeManager = bridgeManager,
+                    captureManager = captureManager,
+                    ocrEngine = ocrEngine,
+                    screenDetector = screenDetector,
+                    onSetHudHidden = { hidden -> setAllHudsHidden(hidden) },
+                    ignoreStopCheck = true,
+                )
+                val fg = ctx.readForegroundPackage()
+                val launchedFromApp = fg != ScreenStateDetector.COC_PACKAGE
+                if (launchedFromApp) {
+                    ctx.launchClashOfClans()
+                    ctx.sleep(2_600L)
+                }
+                val engine = com.cocauto.helper.engine.AutoQuestGemEngine()
+                val summary = engine.scanQuestsNow(ctx)
+                updateNotification(summary)
+                if (launchedFromApp && !wasBotRunning) {
+                    openMainApp()
+                }
+                callback?.invoke(summary)
+            } catch (e: Exception) {
+                BotStateStore.updateRuntime { it.copy(questScanInProgress = false) }
+                BotStateStore.log("Lỗi khi quét nhiệm vụ: ${e.message}", LogLevel.ERROR)
+                callback?.invoke("Lỗi khi quét nhiệm vụ: ${e.message ?: "Không rõ"}")
+            } finally {
+                if (!wasBotRunning) {
+                    releaseWakeLock()
+                }
+            }
+        }
+    }
+
     private fun acquireWakeLockIfNeeded() {
         if (!BotStateStore.config.value.safety.keepScreenAwake) return
         if (wakeLock?.isHeld == true) return
@@ -666,6 +722,7 @@ class BotForegroundService : Service() {
         const val ACTION_TOGGLE_FLOATING_HUD = "com.cocauto.helper.ACTION_TOGGLE_FLOATING_HUD"
         const val ACTION_TOGGLE_BLACK_SCREEN = "com.cocauto.helper.ACTION_TOGGLE_BLACK_SCREEN"
         const val ACTION_SET_BLACK_SCREEN = "com.cocauto.helper.ACTION_SET_BLACK_SCREEN"
+        const val ACTION_SCAN_GEM_QUESTS = "com.cocauto.helper.ACTION_SCAN_GEM_QUESTS"
         const val ACTION_START_PROJECTION = "com.cocauto.helper.ACTION_START_PROJECTION"
         const val ACTION_START_ACCESSIBILITY_ENGINE = "com.cocauto.helper.ACTION_START_ACCESSIBILITY_ENGINE"
         const val ACTION_TOGGLE_RUN_PAUSE = "com.cocauto.helper.ACTION_TOGGLE_RUN_PAUSE"
@@ -682,6 +739,9 @@ class BotForegroundService : Service() {
 
         @Volatile
         private var instance: BotForegroundService? = null
+
+        @Volatile
+        private var pendingQuestScanCallback: ((String) -> Unit)? = null
 
         fun startAdbBridge(
             context: Context,
@@ -874,53 +934,24 @@ class BotForegroundService : Service() {
         }
 
         /**
-         * On-demand Gem Quest Radar scan invoked from the UI ("🔍 Quét nhiệm vụ ngay").
-         * Connects via active ADB Bridge, switches to Clash of Clans if needed, scans Achievements
-         * (Home + Builder Base) and Season Challenges, updates [BotStateStore], and reports result.
+         * On-demand Gem Quest Radar scan invoked from the UI ("🔍 Quét toàn bộ Thành tích").
+         * Runs inside [BotForegroundService] (Foreground Service + WakeLock) so OEM battery
+         * freezers (ColorOS OplusHansManager / MIUI / HyperOS) NEVER freeze the process when
+         * Clash of Clans moves to the foreground!
          */
         fun runGemQuestScanNow(context: Context, onResult: (String) -> Unit) {
             if (BotStateStore.runtime.value.questScanInProgress) {
                 onResult("Đang quét nhiệm vụ, vui lòng chờ vài giây...")
                 return
             }
-            val appCtx = context.applicationContext
-            CoroutineScope(Dispatchers.Default).launch {
-                val storage = ConfigStorage(appCtx)
-                BotStateStore.setQuestsPersistListener { quests -> storage.saveDetectedQuests(quests) }
-                val sharedBridge = DeviceBridgeManager.getInstance(appCtx)
-                val activeBridge = sharedBridge.ensureConnected()
-                if (activeBridge == null) {
-                    onResult("Chưa kết nối được ADB — hãy kiểm tra cầu nối ADB rồi thử quét lại!")
-                    return@launch
-                }
-                val ocr = OcrEngine()
-                val detector = ScreenStateDetector(ocr)
-                val capture = ScreenCaptureManager(appCtx)
-                try {
-                    val ctx = BotExecutionContext(
-                        appContext = appCtx,
-                        bridgeManager = sharedBridge,
-                        captureManager = capture,
-                        ocrEngine = ocr,
-                        screenDetector = detector,
-                        onSetHudHidden = { hidden -> instance?.setAllHudsHidden(hidden) },
-                        ignoreStopCheck = true,
-                    )
-                    // Bring Clash of Clans to foreground cleanly if user tapped Scan from inside CoC Auto
-                    val fg = ctx.readForegroundPackage()
-                    if (fg != ScreenStateDetector.COC_PACKAGE) {
-                        ctx.launchClashOfClans()
-                        ctx.sleep(2_200L)
-                    }
-                    val engine = com.cocauto.helper.engine.AutoQuestGemEngine()
-                    val summary = engine.scanQuestsNow(ctx)
-                    onResult(summary)
-                } catch (e: Exception) {
-                    BotStateStore.updateRuntime { it.copy(questScanInProgress = false) }
-                    onResult("Lỗi khi quét nhiệm vụ: ${e.message ?: "Không rõ"}")
-                } finally {
-                    ocr.close()
-                }
+            pendingQuestScanCallback = onResult
+            val intent = Intent(context, BotForegroundService::class.java).apply {
+                action = ACTION_SCAN_GEM_QUESTS
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
             }
         }
     }

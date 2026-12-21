@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -271,12 +272,13 @@ fun QuestsTab(
                 onClick = onStartQuestHunterMode,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp),
+                    .defaultMinSize(minHeight = 48.dp),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (isRunningQuestMode) ClashGold else ClashEmerald,
                     contentColor = Color(0xFF071A0A),
                 ),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
             ) {
                 Icon(
                     imageVector = if (isRunningQuestMode) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -285,11 +287,12 @@ fun QuestsTab(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = if (isRunningQuestMode) {
-                        "Đang cắm Cày Nhiệm vụ • Tạm dừng"
+                        "Đang cày từng mục 1 • Tạm dừng"
                     } else {
-                        "Cắm Auto Cày Nhiệm vụ từng mục 1"
+                        "Cắm Auto Cày từng mục 1"
                     },
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
                 )
             }
 

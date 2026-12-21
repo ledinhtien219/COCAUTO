@@ -13,8 +13,8 @@ android {
     applicationId = "com.cocauto.helper"
     minSdk = 26
     targetSdk = 35
-    versionCode = 28
-    versionName = "2.9.0"
+    versionCode = 30
+    versionName = "2.9.2"
   }
 
   signingConfigs {

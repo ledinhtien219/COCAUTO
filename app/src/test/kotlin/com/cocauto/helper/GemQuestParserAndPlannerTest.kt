@@ -126,6 +126,62 @@ class GemQuestParserAndPlannerTest {
             GemQuestActionType.MANUAL_ONLY,
             GemQuestParser.classifyQuestAction("Bất khả xâm phạm", "Phòng thủ thành công trước 10 đợt tấn công", GemQuestSource.HOME_ACHIEVEMENT),
         )
+        assertEquals(
+            GemQuestActionType.MANUAL_ONLY,
+            GemQuestParser.classifyQuestAction("Tiêu diệt hết bọn Yêu tinh!", "Giành được 200 Sao trên Bản đồ Chiến dịch", GemQuestSource.HOME_ACHIEVEMENT),
+        )
+        assertEquals(
+            GemQuestActionType.MANUAL_ONLY,
+            GemQuestParser.classifyQuestAction("Chủ nghĩa tư bản hung hãn", "Cướp được 250 000 Vàng Kinh đô trong các lượt tấn công đột kích", GemQuestSource.HOME_ACHIEVEMENT),
+        )
+        assertEquals(
+            GemQuestActionType.MANUAL_ONLY,
+            GemQuestParser.classifyQuestAction("Bạn trong hoạn nạn", "Đóng góp 100 lực lượng tiếp viện cho Hội Thành", GemQuestSource.HOME_ACHIEVEMENT),
+        )
+        assertEquals(
+            GemQuestActionType.MANUAL_ONLY,
+            GemQuestParser.classifyQuestAction("Bậc thầy Giải đấu", "Đạt Giải đấu Chiến binh điện 32", GemQuestSource.HOME_ACHIEVEMENT),
+        )
+    }
+
+    @Test
+    fun parseQuestsFromOcrLines_normalizesGarbledTitlesAndFixesClippedTargetsUsingDescription() {
+        val ocrLines = listOf(
+            // Real garbled ML Kit title "Ke digt SÜNg Coi" -> normalized cleanly to "Kẻ diệt Súng cối"!
+            OcrTextLine("Ke digt SÜNg Coi", NormRect(0.125f, 0.30f, 0.36f, 0.33f)),
+            OcrTextLine("Phá hủy 5000 Súng cối trong các Trận chiến nhiều người chơi.", NormRect(0.125f, 0.335f, 0.52f, 0.36f)),
+            OcrTextLine("1000 20", NormRect(0.60f, 0.33f, 0.72f, 0.36f)),
+            OcrTextLine("1092/5000", NormRect(0.75f, 0.32f, 0.94f, 0.35f)),
+
+            // Real clipped target "8/150" on Thủ quỹ whose description says "15 000 000" -> target auto-repaired!
+            OcrTextLine("Thủ quỹ", NormRect(0.125f, 0.50f, 0.25f, 0.53f)),
+            OcrTextLine("Thu thập 15 000 000 vàng từ Ngân khố", NormRect(0.125f, 0.535f, 0.45f, 0.56f)),
+            OcrTextLine("500 100", NormRect(0.60f, 0.53f, 0.72f, 0.56f)),
+            OcrTextLine("8/150", NormRect(0.75f, 0.52f, 0.94f, 0.55f)),
+
+            // Real Builder Base quest inside unified Profile list -> auto-tagged BUILDER_ACHIEVEMENT!
+            OcrTextLine("Tàn phá Hội trường", NormRect(0.125f, 0.70f, 0.36f, 0.73f)),
+            OcrTextLine("Phá hủy 2000 Hội trường Thợ xây trong các Trận chiến Thợ xây", NormRect(0.125f, 0.735f, 0.54f, 0.76f)),
+            OcrTextLine("2000 50", NormRect(0.60f, 0.73f, 0.72f, 0.76f)),
+            OcrTextLine("209/2000", NormRect(0.75f, 0.72f, 0.94f, 0.75f)),
+        )
+
+        val quests = GemQuestParser.parseQuestsFromOcrLines(ocrLines, GemQuestSource.HOME_ACHIEVEMENT)
+        assertEquals(3, quests.size)
+
+        val mortar = quests.first { it.id == "ACH:mortar_mauler" }
+        assertEquals("Kẻ diệt Súng cối", mortar.title)
+        assertEquals(1092L, mortar.currentProgress)
+        assertEquals(5000L, mortar.targetProgress)
+        assertEquals(20, mortar.gemReward)
+
+        val treasurer = quests.first { it.id == "ACH:treasurer" }
+        assertEquals(15_000_000L, treasurer.targetProgress)
+        assertEquals(100, treasurer.gemReward)
+
+        val bbHall = quests.first { it.id == "ACH:bb_destroy_halls" }
+        assertEquals(GemQuestSource.BUILDER_ACHIEVEMENT, bbHall.source)
+        assertEquals(GemQuestActionType.BUILDER_BATTLE, bbHall.actionType)
     }
 
     @Test
