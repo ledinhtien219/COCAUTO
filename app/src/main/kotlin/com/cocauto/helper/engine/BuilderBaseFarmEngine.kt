@@ -21,6 +21,17 @@ class BuilderBaseFarmEngine {
 
     private val bbAttackModalRoi = NormRect(0.20f, 0.12f, 0.84f, 0.82f)
     private val bbFindNowRoi = NormRect(0.54f, 0.50f, 0.84f, 0.78f)
+    private val bbEndBattleScanRoi = NormRect(0.02f, 0.56f, 0.28f, 0.84f)
+    private val bbGuaranteedOuterFlankPoints = listOf(
+        NormPoint(0.245f, 0.365f),
+        NormPoint(0.305f, 0.255f),
+        NormPoint(0.385f, 0.175f),
+        NormPoint(0.625f, 0.175f),
+        NormPoint(0.710f, 0.265f),
+        NormPoint(0.765f, 0.390f),
+        NormPoint(0.245f, 0.595f),
+        NormPoint(0.745f, 0.605f),
+    )
 
     suspend fun switchToBuilderBase(ctx: BotExecutionContext): Boolean {
         val alreadyOnBuilder = ctx.withFrame { frame -> ImageAnalyzer.isBuilderBaseVillage(frame) } ?: false
@@ -69,8 +80,34 @@ class BuilderBaseFarmEngine {
     }
 
     suspend fun switchBackToHomeVillage(ctx: BotExecutionContext): Boolean {
+        // Safety check: if we are somehow still inside a Builder Base battle/summary, finish exiting FIRST!
+        val screenBefore = ctx.withFrame { frame ->
+            ctx.screenDetector.analyzeScreen(frame, ctx.calibration, BotStateStore.runtime.value.foregroundPackage)
+        }
+        when (screenBefore?.state) {
+            GameScreenState.BATTLE_ACTIVE -> {
+                surrenderAndConfirmReturnToBuilderBase(ctx)
+            }
+            GameScreenState.BATTLE_SUMMARY -> {
+                ctx.tap(screenBefore.suggestedTapPoint ?: ctx.calibration.returnHomeButton, delayAfter = false)
+                ctx.sleep(1_800L)
+            }
+            GameScreenState.POPUP_DIALOG -> {
+                ctx.tap(screenBefore.suggestedTapPoint ?: NormPoint(0.50f, 0.84f), delayAfter = false)
+                ctx.sleep(500L)
+            }
+            GameScreenState.HOME_VILLAGE -> return true
+            else -> Unit
+        }
+
         val stillOnBuilder = ctx.withFrame { frame -> ImageAnalyzer.isBuilderBaseVillage(frame) } ?: false
-        if (!stillOnBuilder) return true
+        if (!stillOnBuilder) {
+            val verifiedHome = ctx.withFrame { frame ->
+                val a = ctx.screenDetector.analyzeScreen(frame, ctx.calibration, BotStateStore.runtime.value.foregroundPackage)
+                a.state == GameScreenState.HOME_VILLAGE
+            } ?: false
+            return verifiedHome
+        }
 
         BotStateStore.setAction("Đi thuyền quay lại Làng Chính...", GameScreenState.BUILDER_BASE)
         ctx.zoomOutCamera()
@@ -97,7 +134,10 @@ class BuilderBaseFarmEngine {
             ctx.tap(tapPt, delayAfter = false)
             ctx.sleep(2_800L)
 
-            val backHome = ctx.withFrame { frame -> !ImageAnalyzer.isBuilderBaseVillage(frame) } ?: true
+            val backHome = ctx.withFrame { frame ->
+                !ImageAnalyzer.isBuilderBaseVillage(frame) &&
+                    ctx.screenDetector.analyzeScreen(frame, ctx.calibration, BotStateStore.runtime.value.foregroundPackage).state == GameScreenState.HOME_VILLAGE
+            } ?: false
             if (backHome) {
                 BotStateStore.log("⛵ Đã quay lại Làng Chính!", LogLevel.SUCCESS)
                 return true
@@ -213,9 +253,22 @@ class BuilderBaseFarmEngine {
         val cfg = ctx.config.builderBase
         val cal = ctx.calibration
 
-        // 1. Tap Builder Base Attack ("CHIẾN ĐẤU") button
-        ctx.tap(cal.bbAttackButton, delayAfter = false)
-        ctx.sleep(850L)
+        // 1. Dynamically locate Builder Base Attack ("CHIẾN ĐẤU" / "ATTACK") at bottom-left via OCR
+        //    so notch/aspect shifts NEVER land outside the right edge of the Builder Base button!
+        val bbAttackTap = ctx.withFrame { frame ->
+            val atkOcr = ctx.ocrEngine.recognizeRoi(frame, NormRect(0.02f, 0.78f, 0.22f, 0.99f), enhance = true)
+            atkOcr.lines.firstOrNull { ResourceParser.isHomeAttackButtonText(it.text) }?.let { line ->
+                NormPoint(
+                    x = line.bounds.centerX.coerceIn(0.055f, 0.125f),
+                    y = (line.bounds.top - 0.045f).coerceIn(0.81f, 0.91f),
+                )
+            }
+        } ?: NormPoint(
+            x = cal.bbAttackButton.x.coerceIn(0.065f, 0.112f),
+            y = cal.bbAttackButton.y.coerceIn(0.83f, 0.91f),
+        )
+        ctx.tap(bbAttackTap, delayAfter = false)
+        ctx.sleep(900L)
 
         // 2. Strictly verify the "Bắt đầu tấn công" modal opened AND locate green "Tìm ngay!" / "Find Now!" via OCR!
         val findNowTap = ctx.withFrame { frame ->
@@ -288,33 +341,34 @@ class BuilderBaseFarmEngine {
                 val b = layout.baseBounds
                 val cx = layout.baseCenter.x
                 val cy = layout.baseCenter.y
+                val margin = 0.055f
                 when (cfg.deployEdge) {
                     com.cocauto.helper.model.DeployEdge.NW -> List(6) { i ->
                         val t = i / 5f
                         NormPoint(
-                            (b.left - 0.03f + (cx - b.left) * t).coerceIn(0.10f, 0.88f),
-                            (cy - (cy - b.top + 0.03f) * t).coerceIn(0.10f, 0.78f),
+                            (b.left - margin + (cx - b.left) * t).coerceIn(0.14f, 0.86f),
+                            (cy - (cy - b.top + margin) * t).coerceIn(0.10f, 0.76f),
                         )
                     }
                     com.cocauto.helper.model.DeployEdge.NE -> List(6) { i ->
                         val t = i / 5f
                         NormPoint(
-                            (cx + (b.right - cx + 0.03f) * t).coerceIn(0.10f, 0.88f),
-                            (b.top - 0.03f + (cy - b.top) * t).coerceIn(0.10f, 0.78f),
+                            (cx + (b.right - cx + margin) * t).coerceIn(0.14f, 0.86f),
+                            (b.top - margin + (cy - b.top) * t).coerceIn(0.10f, 0.76f),
                         )
                     }
                     com.cocauto.helper.model.DeployEdge.SE -> List(6) { i ->
                         val t = i / 5f
                         NormPoint(
-                            (b.right + 0.03f - (b.right - cx) * t).coerceIn(0.10f, 0.88f),
-                            (cy + (b.bottom - cy + 0.03f) * t).coerceIn(0.10f, 0.78f),
+                            (b.right + margin - (b.right - cx) * t).coerceIn(0.14f, 0.86f),
+                            (cy + (b.bottom - cy + margin) * t).coerceIn(0.10f, 0.76f),
                         )
                     }
                     com.cocauto.helper.model.DeployEdge.SW -> List(6) { i ->
                         val t = i / 5f
                         NormPoint(
-                            (cx - (cx - b.left + 0.03f) * t).coerceIn(0.10f, 0.88f),
-                            (b.bottom + 0.03f - (b.bottom - cy) * t).coerceIn(0.10f, 0.78f),
+                            (cx - (cx - b.left + margin) * t).coerceIn(0.14f, 0.86f),
+                            (b.bottom + margin - (b.bottom - cy) * t).coerceIn(0.10f, 0.76f),
                         )
                     }
                 }
@@ -333,19 +387,27 @@ class BuilderBaseFarmEngine {
             (1..total).map { NormPoint(cal.troopSlotPoint(it, total).x, 0.880f) }
         }
 
+        // Mix computed edge points with guaranteed outer flank grass so NO troop is ever rejected in the red zone!
+        val safeDropPool = dropPoints + bbGuaranteedOuterFlankPoints
         for ((idx, slotPt) in deploySlots.withIndex()) {
             ctx.ensureRunning()
             ctx.tap(slotPt, delayAfter = false)
-            ctx.sleep(110L)
-            val dropCount = if (idx == 0) 1 else 5
+            ctx.sleep(115L)
+            val cardCount = liveCards.getOrNull(idx)?.count ?: 4
+            val dropCount = if (idx == 0) 2 else (cardCount + 2).coerceIn(4, 7)
             for (d in 0 until dropCount) {
-                val targetPt = dropPoints[(idx + d) % dropPoints.size]
+                val targetPt = if (d < dropPoints.size) {
+                    dropPoints[(idx + d) % dropPoints.size]
+                } else {
+                    safeDropPool[(idx * 2 + d) % safeDropPool.size]
+                }
                 ctx.tap(targetPt, delayAfter = false)
-                ctx.sleep(80L)
+                ctx.sleep(88L)
             }
         }
 
-        // 5. Monitor battle, activate Battle Machine & ALL Builder Base troop abilities periodically, and return home cleanly!
+        // 5. Monitor battle, drop any leftover un-deployed cards (e.g. 1x Barbarian or Stage 2 reinforcements!),
+        //    trigger active abilities periodically, and return cleanly to Builder Base!
         val battleStartMs = System.currentTimeMillis()
         val useFastSurrender = cfg.fastSurrenderMode && !forceFullDestruction
         val limitMs = if (useFastSurrender) {
@@ -355,15 +417,59 @@ class BuilderBaseFarmEngine {
         }
 
         val heroSpamIntervalMs = cfg.heroAbilitySpamIntervalSec.coerceIn(3, 15) * 1_000L
+        val redeployCheckIntervalMs = 8_500L
         var lastAbilityTapMs = battleStartMs
+        var lastRedeployCheckMs = battleStartMs
 
         while (System.currentTimeMillis() - battleStartMs < limitMs) {
             ctx.ensureRunning()
             val now = System.currentTimeMillis()
+
+            // Periodic residual & Stage 2 reinforcement check:
+            // Un-deployed Builder Base cards ALWAYS have a solid sky-blue top header (blueTroopVotes >= 8),
+            // whereas deployed ability cards have dark charcoal+green bars and dead cards are gray!
+            if (!useFastSurrender && now - lastRedeployCheckMs >= redeployCheckIntervalMs) {
+                lastRedeployCheckMs = now
+                val undeployedCards = ctx.withFrame { frame ->
+                    val liveNow = AutoTroopBarDetector.detectAvailableCards(frame, cal, ctx.ocrEngine)
+                    liveNow.filter { card ->
+                        val headerStats = ImageAnalyzer.inspectBattleCardColors(frame, card.tapPoint)
+                        headerStats.blueTroopVotes >= 8 && headerStats.blueTroopVotes > headerStats.purpleSpellVotes
+                    }
+                }.orEmpty()
+                if (undeployedCards.isNotEmpty()) {
+                    BotStateStore.setAction(
+                        "Thả nốt ${undeployedCards.size} ô quân còn lại / Đợt 2...",
+                        GameScreenState.BATTLE_ACTIVE,
+                    )
+                    for ((uIdx, uCard) in undeployedCards.withIndex()) {
+                        ctx.ensureRunning()
+                        ctx.tap(NormPoint(uCard.tapPoint.x, 0.880f), delayAfter = false)
+                        ctx.sleep(115L)
+                        val taps = (uCard.count + 2).coerceIn(3, 6)
+                        for (t in 0 until taps) {
+                            val pt = bbGuaranteedOuterFlankPoints[(uIdx * 2 + t) % bbGuaranteedOuterFlankPoints.size]
+                            ctx.tap(pt, delayAfter = false)
+                            ctx.sleep(90L)
+                        }
+                    }
+                }
+            }
+
             if (now - lastAbilityTapMs >= heroSpamIntervalMs && deploySlots.isNotEmpty()) {
-                // Tap Hero (slot 0) + all deployed Builder Base troop slots to trigger active abilities
-                // (Battle Machine hammer, Boxer Giant shield, Bomber Big Bomb, Raged Barb, etc.)!
-                for (slotPt in deploySlots.take(6)) {
+                // Tap Hero (slot 0) + active deployed troop slots to trigger abilities without tapping dead gray slots!
+                val aliveAbilitySlots = ctx.withFrame { frame ->
+                    deploySlots.take(6).filter { slotPt ->
+                        val slotRect = NormRect(
+                            left = (slotPt.x - 0.025f).coerceIn(0.01f, 0.94f),
+                            top = 0.845f,
+                            right = (slotPt.x + 0.025f).coerceIn(0.06f, 0.99f),
+                            bottom = 0.965f,
+                        )
+                        ImageAnalyzer.isTroopSlotAvailable(frame, slotRect)
+                    }
+                }.orEmpty()
+                for (slotPt in aliveAbilitySlots) {
                     ctx.tap(slotPt, delayAfter = false)
                     ctx.sleep(65L)
                 }
@@ -377,6 +483,7 @@ class BuilderBaseFarmEngine {
                 GameScreenState.BATTLE_SUMMARY -> {
                     ctx.tap(analysis.suggestedTapPoint ?: cal.returnHomeButton, delayAfter = false)
                     ctx.sleep(1_800L)
+                    confirmExitedBuilderBattle(ctx)
                     BotStateStore.updateStats { it.copy(builderBaseAttacks = it.builderBaseAttacks + 1) }
                     BotStateStore.log("⚔️ Hoàn thành 1 trận Căn cứ Thợ xây!", LogLevel.SUCCESS)
                     return true
@@ -394,27 +501,93 @@ class BuilderBaseFarmEngine {
             }
         }
 
-        // Fast surrender or timeout -> clean verified surrender & return to Builder Base
-        ctx.tap(cal.endBattleButton, delayAfter = false)
-        ctx.sleep(550L)
-        val confirmTap = ctx.withFrame { frame ->
-            val dialogOcr = ctx.ocrEngine.recognizeRoi(frame, cal.dialogCenterRoi, enhance = true)
-            dialogOcr.lines.firstOrNull { ResourceParser.isConfirmDialogButtonText(it.text) }?.center
-        } ?: cal.surrenderConfirmButton
-        ctx.tap(confirmTap, delayAfter = false)
-        ctx.sleep(1_100L)
-        val returnTap = ctx.withFrame { frame ->
-            val sumOcr = ctx.ocrEngine.recognizeRoi(frame, cal.returnHomeRoi, enhance = true)
-            sumOcr.lines.firstOrNull { ResourceParser.isReturnHomeText(it.text) }?.center
-        } ?: cal.returnHomeButton
-        ctx.tap(returnTap, delayAfter = false)
-        ctx.sleep(1_800L)
-        BotStateStore.updateStats { it.copy(builderBaseAttacks = it.builderBaseAttacks + 1) }
-        BotStateStore.log(
-            if (useFastSurrender) "⚔️ Xong vòng farm nhanh Nhà Thợ Xây." else "⚔️ Kết thúc trận Căn cứ Thợ xây.",
-            LogLevel.SUCCESS,
-        )
-        return true
+        // Fast surrender or timeout -> dynamically OCR-located End Battle + confirmed exit to Builder Base!
+        val exited = surrenderAndConfirmReturnToBuilderBase(ctx)
+        if (exited) {
+            BotStateStore.updateStats { it.copy(builderBaseAttacks = it.builderBaseAttacks + 1) }
+            BotStateStore.log(
+                if (useFastSurrender) "⚔️ Xong vòng farm nhanh Nhà Thợ Xây." else "⚔️ Kết thúc trận Căn cứ Thợ xây.",
+                LogLevel.SUCCESS,
+            )
+            return true
+        }
+        BotStateStore.log("Chưa thoát được màn hình trận Căn cứ Thợ xây sau hết giờ — thử lại ở vòng sau.", LogLevel.WARN)
+        return false
+    }
+
+    private suspend fun surrenderAndConfirmReturnToBuilderBase(ctx: BotExecutionContext): Boolean {
+        val cal = ctx.calibration
+        for (attempt in 1..2) {
+            ctx.ensureRunning()
+            // Dynamically locate "Kết thúc Trận chiến" / "Đầu hàng" via OCR so notch/21:9 shift NEVER misses!
+            val endTap = ctx.withFrame { frame ->
+                val endOcr = ctx.ocrEngine.recognizeRoi(frame, bbEndBattleScanRoi, enhance = true)
+                endOcr.lines.firstOrNull { ResourceParser.isEndBattleText(it.text) }?.center
+            } ?: NormPoint(0.102f, 0.695f)
+            ctx.tap(endTap, delayAfter = false)
+            ctx.sleep(600L)
+
+            val confirmTap = ctx.withFrame { frame ->
+                val dialogOcr = ctx.ocrEngine.recognizeRoi(frame, cal.dialogCenterRoi, enhance = true)
+                dialogOcr.lines.firstOrNull { ResourceParser.isConfirmDialogButtonText(it.text) }?.center
+            }
+            if (confirmTap != null) {
+                ctx.tap(confirmTap, delayAfter = false)
+                ctx.sleep(1_200L)
+            } else {
+                // Fallback tap on standard green "Đồng ý" / "Okay" dialog button if OCR missed
+                ctx.tap(cal.surrenderConfirmButton, delayAfter = false)
+                ctx.sleep(1_200L)
+            }
+
+            if (confirmExitedBuilderBattle(ctx)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private suspend fun confirmExitedBuilderBattle(ctx: BotExecutionContext): Boolean {
+        val cal = ctx.calibration
+        val deadline = System.currentTimeMillis() + 10_000L
+        while (System.currentTimeMillis() < deadline) {
+            ctx.ensureRunning()
+            val frameCheck = ctx.withFrame { frame ->
+                if (ImageAnalyzer.isBuilderBaseVillage(frame)) {
+                    return@withFrame GameScreenState.BUILDER_BASE to (null as NormPoint?)
+                }
+                val analysis = ctx.screenDetector.analyzeScreen(frame, cal, BotStateStore.runtime.value.foregroundPackage)
+                analysis.state to analysis.suggestedTapPoint
+            } ?: return false
+
+            when (frameCheck.first) {
+                GameScreenState.BUILDER_BASE, GameScreenState.HOME_VILLAGE -> return true
+                GameScreenState.BATTLE_SUMMARY -> {
+                    ctx.tap(frameCheck.second ?: cal.returnHomeButton, delayAfter = false)
+                    ctx.sleep(900L)
+                }
+                GameScreenState.POPUP_DIALOG -> {
+                    ctx.tap(frameCheck.second ?: NormPoint(0.50f, 0.85f), delayAfter = false)
+                    ctx.sleep(500L)
+                }
+                GameScreenState.LOADING -> ctx.sleep(700L)
+                GameScreenState.BATTLE_ACTIVE -> return false
+                else -> {
+                    // Check explicit "Về làng" OCR button if summary faded in mid-transition
+                    val returnBtn = ctx.withFrame { frame ->
+                        val sumOcr = ctx.ocrEngine.recognizeRoi(frame, cal.returnHomeRoi, enhance = true)
+                        sumOcr.lines.firstOrNull { ResourceParser.isReturnHomeText(it.text) }?.center
+                    }
+                    if (returnBtn != null) {
+                        ctx.tap(returnBtn, delayAfter = false)
+                        ctx.sleep(900L)
+                    } else {
+                        ctx.sleep(600L)
+                    }
+                }
+            }
+        }
+        return false
     }
 
     private suspend fun closeAnyStrayModal(ctx: BotExecutionContext) {

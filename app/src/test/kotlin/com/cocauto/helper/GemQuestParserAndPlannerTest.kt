@@ -94,6 +94,9 @@ class GemQuestParserAndPlannerTest {
         assertEquals(5, GemQuestParser.parseGemNumberFromRewardLine("10 5"))
         assertEquals(20, GemQuestParser.parseGemNumberFromRewardLine("1 000 20"))
         assertEquals(1000, GemQuestParser.parseGemNumberFromRewardLine("1 000"))
+        assertEquals(1000, GemQuestParser.parseGemNumberFromRewardLine("5000 1 000"))
+        assertEquals(1000, GemQuestParser.parseGemNumberFromRewardLine("5 000 1 000"))
+        assertEquals(2000, GemQuestParser.parseGemNumberFromRewardLine("10 000 2 000"))
     }
 
     @Test
@@ -294,5 +297,32 @@ class GemQuestParserAndPlannerTest {
         assertFalse(ResourceParser.isRegularClearableObstacleText("Cây Giáng sinh 2025"))
         assertFalse(ResourceParser.isRegularClearableObstacleText("Halloween Cauldron"))
         assertFalse(ResourceParser.isRegularClearableObstacleText("Tượng rồng đặc biệt"))
+    }
+
+    @Test
+    fun parserAndPlanner_stripGluedXpDigitsPreserveQuestsOnEmptyScanAndKeepBuilderTrophiesFullAttack() {
+        // Real OCR artifact from device: "...trong các Trận chiến Thợ xây5000000" + reward "5000 1 000"
+        val ocrLines = listOf(
+            OcrTextLine("Vô địch Căn cứ Thợ xây", NormRect(0.125f, 0.40f, 0.38f, 0.43f)),
+            OcrTextLine("Giành được tổng cộng 3000 chiến tích trong các Trận chiến Thợ xây5000000", NormRect(0.125f, 0.435f, 0.56f, 0.46f)),
+            OcrTextLine("5000 1 000", NormRect(0.58f, 0.435f, 0.72f, 0.465f)),
+            OcrTextLine("1734/3000", NormRect(0.75f, 0.42f, 0.94f, 0.45f)),
+        )
+        val parsed = GemQuestParser.parseQuestsFromOcrLines(ocrLines, GemQuestSource.HOME_ACHIEVEMENT)
+        assertEquals(1, parsed.size)
+        val bbTrophies = parsed.first()
+        assertEquals("ACH:bb_trophies_stars", bbTrophies.id)
+        assertFalse(bbTrophies.description.endsWith("5000000"))
+        assertEquals(1000, bbTrophies.gemReward)
+        assertTrue(GemQuestPlanner.needsFullDestructionBuilderAttack(bbTrophies))
+
+        // Safety guard: an empty failed scan MUST NEVER wipe previously saved quests!
+        val mergedAfterFailedScan = GemQuestParser.mergeDetectedQuests(
+            existing = parsed,
+            fresh = emptyList(),
+            scannedSources = setOf(GemQuestSource.HOME_ACHIEVEMENT, GemQuestSource.BUILDER_ACHIEVEMENT),
+        )
+        assertEquals(1, mergedAfterFailedScan.size)
+        assertEquals("ACH:bb_trophies_stars", mergedAfterFailedScan.first().id)
     }
 }

@@ -146,6 +146,7 @@ object GemQuestPlanner {
             norm.contains("star") ||
             norm.contains("cup") ||
             norm.contains("troph") ||
+            norm.contains("chien tich") ||
             norm.contains("thang") ||
             norm.contains("win") ||
             norm.contains("hoi truong") ||

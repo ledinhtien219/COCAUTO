@@ -429,6 +429,18 @@ class HomeFarmEngine {
                 }
 
                 else -> {
+                    // Auto-pick mid-battle seasonal event card ("CHỌN MỘT PHẦN THƯỞNG!" / "PICK A REWARD!") immediately
+                    val hasEventCardPicker = analysis?.fullLines?.any { line ->
+                        val n = ResourceParser.normalizeForMatch(line.text)
+                        line.bounds.centerY < 0.28f &&
+                            (n.contains("chon mot phan thuong") || n.contains("pick a reward") || n.contains("choose a reward"))
+                    } == true
+                    if (hasEventCardPicker) {
+                        ctx.tap(NormPoint(0.34f, 0.52f), delayAfter = false)
+                        ctx.sleep(450L)
+                        continue
+                    }
+
                     // Optional early surrender once all troop slots turned grayscale
                     if (cfg.earlySurrenderWhenTroopsEmpty && elapsedSec >= 8) {
                         val allEmpty = DeployStrategyEngine.areAllTroopSlotsEmpty(ctx)
@@ -459,8 +471,17 @@ class HomeFarmEngine {
 
     private suspend fun triggerSurrenderAndReturn(ctx: BotExecutionContext) {
         val cal = ctx.calibration
-        ctx.tap(cal.endBattleButton, delayAfter = false)
-        ctx.sleep(500L)
+        // Dynamically locate "Kết thúc Trận chiến" / "Đầu hàng" / "End Battle" via OCR so notch/aspect shifts NEVER miss!
+        val dynamicEndTap = ctx.withFrame { frame ->
+            val endOcr = ctx.ocrEngine.recognizeRoi(
+                frame,
+                com.cocauto.helper.model.NormRect(0.02f, 0.56f, 0.28f, 0.84f),
+                enhance = true,
+            )
+            endOcr.lines.firstOrNull { ResourceParser.isEndBattleText(it.text) }?.center
+        } ?: NormPoint(0.102f, 0.695f)
+        ctx.tap(dynamicEndTap, delayAfter = false)
+        ctx.sleep(550L)
 
         // Dynamically locate "Okay" / "Đồng ý" / "OK" button in surrender confirmation dialog via OCR
         val confirmTap = ctx.withFrame { frame ->
@@ -469,7 +490,7 @@ class HomeFarmEngine {
         } ?: cal.surrenderConfirmButton
 
         ctx.tap(confirmTap, delayAfter = false)
-        ctx.sleep(850L)
+        ctx.sleep(900L)
 
         val returnTap = ctx.withFrame { frame ->
             val sumOcr = ctx.ocrEngine.recognizeRoi(frame, cal.returnHomeRoi, enhance = true)

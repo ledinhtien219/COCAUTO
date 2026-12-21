@@ -631,7 +631,7 @@ object GemQuestParser {
     fun extractRightmostGemReward(rowLines: List<OcrTextLine>, anchorLeftX: Float): Int {
         val rewardLines = rowLines
             .filter { other ->
-                other.bounds.centerX in 0.48f..(anchorLeftX + 0.025f) &&
+                other.bounds.centerX in 0.45f..(anchorLeftX + 0.025f) &&
                     !other.text.contains("/") &&
                     !other.text.contains("%") &&
                     other.text.count { it.isLetter() } <= 2
@@ -656,16 +656,18 @@ object GemQuestParser {
             return v.takeIf { it in 5L..2_000L }?.toInt()
         }
 
-        val firstRaw = tokens.first().first
+        // Handle spaced thousands on the rightmost Gem value (e.g. "1 000", "5000 1 000", "5 000 1 000", "10 000 2 000")
+        val prevRaw = tokens[tokens.size - 2].first
+        val prevVal = tokens[tokens.size - 2].second
         val lastRaw = tokens.last().first
         val lastVal = tokens.last().second
 
-        if (tokens.size == 2 &&
-            firstRaw.length in 1..2 &&
+        if (prevRaw.length == 1 &&
+            prevVal in 1L..2L &&
             lastRaw.length == 3 &&
             lastRaw == "000"
         ) {
-            val combined = (tokens[0].second * 1_000L) + lastVal
+            val combined = (prevVal * 1_000L) + lastVal
             return combined.takeIf { it in 5L..2_000L }?.toInt()
         }
 
@@ -839,6 +841,9 @@ object GemQuestParser {
         fresh: List<GemQuestItem>,
         scannedSources: Set<GemQuestSource>,
     ): List<GemQuestItem> {
+        // Safety guard: NEVER wipe saved quests when a transient scan fails and returns 0 items!
+        if (fresh.isEmpty() && existing.isNotEmpty()) return existing
+
         val freshById = fresh.associateBy { it.id }
         val keptOld = existing.filter { item ->
             item.source !in scannedSources && item.id !in freshById
@@ -934,8 +939,11 @@ object GemQuestParser {
 
     private fun stripTrailingOcrDigits(raw: String): String {
         // Strip stray XP/Gem digits ML Kit occasionally appends to the end of a long description line
-        // (e.g. "...Thợ xây 200O50" or "...Trận chiến Thợ xâys0001000")
-        return raw.replace(Regex("""(?:\s+[0-9OoIl|Ss]{3,10}|[sS][0-9OoIl|]{4,10})\s*$"""), "").trim()
+        // (e.g. "...Thợ xây 2000 50", "...Thợ xây 5000IOp0", "...Trận chiến Thợ xây5000000")
+        return raw.replace(
+            Regex("""(?:(?:\s+[0-9OoIl|SsPp]{1,10}){1,3}|(?<=[\p{L})])[sS]?[0-9OoIl|]{4,12})\s*$"""),
+            "",
+        ).trim()
     }
 
     private fun looksGarbledTitle(raw: String): Boolean {

@@ -613,7 +613,9 @@ object ImageAnalyzer {
             val px = (cx + o[0]).coerceIn(0, frame.width - 1)
             val py = (cy + o[1]).coerceIn(0, frame.height - 1)
             Color.colorToHSV(frame.getPixel(px, py), hsv)
-            if (hsv[0] in 68f..125f && hsv[1] in 0.28f..0.72f && hsv[2] in 0.44f..0.82f) {
+            val isHomeDayGrass = hsv[0] in 68f..125f && hsv[1] in 0.28f..0.72f && hsv[2] in 0.44f..0.82f
+            val isBuilderNightGrass = hsv[0] in 132f..205f && hsv[1] in 0.22f..0.76f && hsv[2] in 0.16f..0.68f
+            if (isHomeDayGrass || isBuilderNightGrass) {
                 grassNeighbors++
             }
         }

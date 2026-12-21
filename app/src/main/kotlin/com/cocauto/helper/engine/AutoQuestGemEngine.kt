@@ -530,25 +530,17 @@ class AutoQuestGemEngine {
         val scannedSources = mutableSetOf<GemQuestSource>()
 
         when (focused.source) {
-            GemQuestSource.HOME_ACHIEVEMENT -> {
+            GemQuestSource.HOME_ACHIEVEMENT,
+            GemQuestSource.BUILDER_ACHIEVEMENT,
+            -> {
+                // Unified Profile -> Làng Chính contains ALL Home + Builder Base achievements together!
+                // Never skipHomeTab so Builder Base rechecks NEVER wipe Home Village quests!
                 val (quests, sources) = scanAndClaimProfileAchievements(
                     ctx = ctx,
                     allowClaim = cfg.autoClaimAchievements,
                     collectQuests = true,
-                    scanBuilderTab = false,
-                    stopEarlyTargetId = null, // Full Home tab scan catches every newly claimable milestone too!
-                )
-                freshQuests.addAll(quests)
-                scannedSources.addAll(sources)
-            }
-
-            GemQuestSource.BUILDER_ACHIEVEMENT -> {
-                val (quests, sources) = scanAndClaimProfileAchievements(
-                    ctx = ctx,
-                    allowClaim = cfg.autoClaimAchievements,
-                    collectQuests = true,
-                    scanBuilderTab = true,
-                    skipHomeTab = true,
+                    scanBuilderTab = cfg.scanBuilderAchievements || focused.source == GemQuestSource.BUILDER_ACHIEVEMENT,
+                    stopEarlyTargetId = null,
                 )
                 freshQuests.addAll(quests)
                 scannedSources.addAll(sources)
@@ -561,18 +553,33 @@ class AutoQuestGemEngine {
                     scanChallengesTab = true,
                 )
                 freshQuests.addAll(seasonQuests)
-                scannedSources.add(GemQuestSource.SEASON_CHALLENGE)
+                if (seasonQuests.isNotEmpty()) {
+                    scannedSources.add(GemQuestSource.SEASON_CHALLENGE)
+                }
             }
         }
 
-        if (scannedSources.isEmpty()) return
+        if (freshQuests.isEmpty() || scannedSources.isEmpty()) {
+            BotStateStore.log(
+                "Tạm chưa đọc được bảng Thành tích để cập nhật '${focused.title}' — giữ nguyên hàng đợi!",
+                LogLevel.WARN,
+            )
+            return
+        }
 
         val merged = publishScannedQuests(freshQuests, scannedSources, ctx)
         val updated = merged.firstOrNull { it.id == focused.id }
 
         when {
             updated == null -> {
-                // Disappeared from its freshly scanned tab -> milestone finished & claimed!
+                // Only celebrate completion if a genuine full list scan succeeded (>= 5 achievements read)!
+                if (focused.source != GemQuestSource.SEASON_CHALLENGE && freshQuests.size < 5) {
+                    BotStateStore.log(
+                        "Quét lại '${focused.title}' chỉ thấy ${freshQuests.size} mục — bỏ qua kết luận hoàn thành để tránh nhận nhầm!",
+                        LogLevel.WARN,
+                    )
+                    return
+                }
                 BotStateStore.recordQuestCompletedInSession(focused.title, focused.gemReward)
                 BotStateStore.log(
                     "🏆 HOÀN THÀNH '${focused.title}'${if (focused.gemReward > 0) " (+${focused.gemReward} Gem)" else ""}! Chuyển sang mục tiếp theo!",
@@ -658,22 +665,46 @@ class AutoQuestGemEngine {
         allowClaim: Boolean,
         collectQuests: Boolean,
         scanBuilderTab: Boolean,
-        skipHomeTab: Boolean = false,
         stopEarlyTargetId: String? = null,
     ): Pair<List<GemQuestItem>, Set<GemQuestSource>> {
         val cal = ctx.calibration
         BotStateStore.setAction("Mở Hồ sơ quét toàn bộ Thành tích...", GameScreenState.QUEST_MENU_OPEN)
 
         // Check if Profile modal is ALREADY open (e.g. user opened Hồ sơ manually before tapping Scan!)
-        val alreadyOpen = ctx.withFrame { frame ->
-            val topOcr = ctx.ocrEngine.recognizeRoi(frame, modalTopTabsRoi, enhance = true)
-            ResourceParser.isProfileModalHeaderText(topOcr.fullText) ||
-                topOcr.lines.any { ResourceParser.isBuilderBaseProfileTabText(it.text) }
-        } ?: false
+        var modalOpen = isProfileModalCurrentlyOpen(ctx)
+        val wasAlreadyOpen = modalOpen
 
-        if (!alreadyOpen) {
-            ctx.tap(cal.profileBadgeButton, delayAfter = false)
-            ctx.sleep(780L)
+        if (!modalOpen) {
+            // Never try to tap Profile while in an active battle / loading screen!
+            val screenCheck = ctx.withFrame { frame ->
+                ctx.screenDetector.analyzeScreen(
+                    frame,
+                    cal,
+                    com.cocauto.helper.vision.ScreenStateDetector.COC_PACKAGE,
+                ).state
+            }
+            if (screenCheck == GameScreenState.BATTLE_ACTIVE ||
+                screenCheck == GameScreenState.BATTLE_SCOUT ||
+                screenCheck == GameScreenState.SEARCHING_CLOUDS
+            ) {
+                BotStateStore.log("Đang trong trận đánh — hoãn mở Hồ sơ để giữ nguyên danh sách nhiệm vụ!", LogLevel.WARN)
+                return emptyList<GemQuestItem>() to emptySet()
+            }
+
+            for (attempt in 1..2) {
+                ctx.ensureRunning()
+                ctx.tap(cal.profileBadgeButton, delayAfter = false)
+                ctx.sleep(850L)
+                modalOpen = isProfileModalCurrentlyOpen(ctx)
+                if (modalOpen) break
+                closeModalSafely(ctx)
+                ctx.sleep(300L)
+            }
+        }
+
+        if (!modalOpen) {
+            BotStateStore.log("Không mở được bảng Hồ sơ Thành tích — hủy quét an toàn (giữ nguyên danh sách cũ)!", LogLevel.WARN)
+            return emptyList<GemQuestItem>() to emptySet()
         }
 
         val collected = mutableListOf<GemQuestItem>()
@@ -682,16 +713,15 @@ class AutoQuestGemEngine {
         var totalGems = 0
 
         // Unified single-pass scan of "Hồ sơ của tôi -> Làng Chính -> Thành tích"
-        // (In Clash of Clans, ALL Achievements — Home Village, Builder Base & Clan Capital — live in
-        // ONE unified scrollable list! Scanning Làng Chính once reads 100% of them in half the time
-        // with zero cross-tab duplicates!)
+        // Always tap "Làng Chính" sub-tab if visible (even when opened from Builder Base!) so ALL
+        // Home Village + Builder Base + Clan Capital achievements are read in one complete pass!
         val homeTabPt = ctx.withFrame { frame ->
             val tabOcr = ctx.ocrEngine.recognizeRoi(frame, modalTopTabsRoi, enhance = true)
             tabOcr.lines.firstOrNull { ResourceParser.isHomeProfileTabText(it.text) }?.center
         }
-        if (alreadyOpen && homeTabPt != null && !skipHomeTab) {
+        if (homeTabPt != null) {
             ctx.tap(homeTabPt, delayAfter = false)
-            ctx.sleep(450L)
+            ctx.sleep(480L)
         }
         val (profileQuests, profileClaimed, profileGems) = scanCurrentAchievementList(
             ctx = ctx,
@@ -699,7 +729,7 @@ class AutoQuestGemEngine {
             allowClaim = allowClaim,
             collectQuests = collectQuests,
             maxPages = 24,
-            skipInitialHeaderSwipe = alreadyOpen,
+            skipInitialHeaderSwipe = wasAlreadyOpen,
             stopEarlyTargetId = stopEarlyTargetId,
         )
         // Filter Builder Base achievements out only if the user explicitly disabled scanBuilderTab
@@ -709,8 +739,11 @@ class AutoQuestGemEngine {
             profileQuests.filter { it.source != GemQuestSource.BUILDER_ACHIEVEMENT }
         }
         collected.addAll(filteredProfileQuests)
-        scannedSources.add(GemQuestSource.HOME_ACHIEVEMENT)
-        if (scanBuilderTab) {
+        // Only mark a source as freshly scanned if we ACTUALLY read rows for it (prevents accidental wipe!)
+        if (filteredProfileQuests.any { it.source == GemQuestSource.HOME_ACHIEVEMENT }) {
+            scannedSources.add(GemQuestSource.HOME_ACHIEVEMENT)
+        }
+        if (scanBuilderTab && filteredProfileQuests.any { it.source == GemQuestSource.BUILDER_ACHIEVEMENT }) {
             scannedSources.add(GemQuestSource.BUILDER_ACHIEVEMENT)
         }
         totalClaimed += profileClaimed
@@ -724,6 +757,17 @@ class AutoQuestGemEngine {
         }
         closeModalSafely(ctx)
         return collected to scannedSources
+    }
+
+    private suspend fun isProfileModalCurrentlyOpen(ctx: BotExecutionContext): Boolean {
+        return ctx.withFrame { frame ->
+            val topOcr = ctx.ocrEngine.recognizeRoi(frame, modalTopTabsRoi, enhance = true)
+            ResourceParser.isProfileModalHeaderText(topOcr.fullText) ||
+                topOcr.lines.any {
+                    ResourceParser.isHomeProfileTabText(it.text) ||
+                        ResourceParser.isBuilderBaseProfileTabText(it.text)
+                }
+        } ?: false
     }
 
     private suspend fun scanCurrentAchievementList(
@@ -774,15 +818,22 @@ class AutoQuestGemEngine {
                 }
                 val parsedQuests = if (collectQuests) {
                     val primary = GemQuestParser.parseQuestsFromOcrLines(ocr.lines, source)
-                    // If any row had Gem=0 (e.g. ML Kit merged description + XP/Gem), run a fast clean
-                    // crop of ONLY the Reward+Progress right-side columns (x 0.54..0.97) to recover exact Gems!
+                    // If any row had Gem=0 (e.g. ML Kit merged description + XP/Gem), run a sharp isolated
+                    // crop of ONLY the Reward column (x 0.48..0.78) and keep ONLY numeric reward tokens
+                    // (never clipped description text fragments!) to recover exact Gem rewards cleanly!
                     if (primary.any { it.gemReward == 0 } && source != GemQuestSource.SEASON_CHALLENGE) {
                         val rewardOcr = ctx.ocrEngine.recognizeRoi(
                             frame,
-                            NormRect(0.54f, 0.18f, 0.97f, 0.985f),
+                            NormRect(0.48f, 0.18f, 0.78f, 0.985f),
                             enhance = true,
                         )
-                        val combinedLines = ocr.lines + rewardOcr.lines
+                        val cleanRewardLines = rewardOcr.lines.filter { line ->
+                            !line.text.contains("/") &&
+                                !line.text.contains("%") &&
+                                line.text.count { ch -> ch.isLetter() } <= 2 &&
+                                line.text.any { ch -> ch.isDigit() }
+                        }
+                        val combinedLines = ocr.lines + cleanRewardLines
                         GemQuestParser.parseQuestsFromOcrLines(combinedLines, source)
                     } else {
                         primary
