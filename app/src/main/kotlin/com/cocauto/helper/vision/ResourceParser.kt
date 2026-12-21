@@ -884,7 +884,10 @@ object ResourceParser {
             norm.contains("chinh doi") || norm.contains("edit army") ||
             norm.contains("nhat ky") || norm.contains("lich su") ||
             norm.contains("battle log") || norm.contains("huan luyen") ||
-            norm.contains("train") || norm.contains("su kien")
+            norm.contains("train") || norm.contains("su kien") ||
+            norm.contains("banh") || norm.contains("cake") ||
+            norm.contains("nhan 2") || norm.contains("nhan2") ||
+            norm.contains("2x") || norm.contains("x2")
         ) {
             return false
         }

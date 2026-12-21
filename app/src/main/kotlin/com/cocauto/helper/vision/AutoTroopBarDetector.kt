@@ -143,9 +143,9 @@ object AutoTroopBarDetector {
 
                     clearlySkyBlueTroop -> {
                         card.copy(
-                            count = card.count.coerceAtLeast(1),
+                            count = if (card.count <= 1) 8 else card.count,
                             kind = CardKind.TROOP,
-                            rawLabel = if (card.rawLabel == "Tướng" || card.rawLabel.isBlank()) "x${card.count.coerceAtLeast(1)}" else card.rawLabel,
+                            rawLabel = if (card.rawLabel == "Tướng" || card.rawLabel.isBlank()) "x${if (card.count <= 1) 8 else card.count}" else card.rawLabel,
                         )
                     }
 
@@ -246,36 +246,52 @@ object AutoTroopBarDetector {
     private fun detectVisualActiveCards(frame: Bitmap, barRoi: NormRect): List<DetectedTroopCard> {
         if (frame.isRecycled || frame.width < 200 || frame.height < 120) return emptyList()
 
-        val cols = 64
+        // 128 horizontal columns cleanly resolves tight 21:9 ultrawide cards (~7 cols/card) including
+        // dark-armored P.E.K.K.A, gray-skull Wall Breakers, and glass-bottle Heal Spells!
+        val cols = 128
         val startX = (barRoi.left * frame.width).toInt().coerceIn(0, frame.width - 2)
         val endX = (barRoi.right * frame.width).toInt().coerceIn(startX + 10, frame.width - 1)
-        val topY = (frame.height * 0.830f).toInt().coerceIn(0, frame.height - 4)
-        val botY = (frame.height * 0.968f).toInt().coerceIn(topY + 4, frame.height - 1)
+        val headerYs = floatArrayOf(0.826f, 0.834f, 0.842f, 0.850f)
+        val bodyYs = floatArrayOf(0.876f, 0.896f, 0.916f, 0.936f, 0.955f)
 
         val hsv = FloatArray(3)
         val colActive = BooleanArray(cols)
+        val colStrongHeader = BooleanArray(cols)
 
         for (c in 0 until cols) {
             val x = (startX + ((endX - startX) * (c + 0.5f) / cols)).toInt().coerceIn(0, frame.width - 1)
-            var upperVibrant = 0
-            var lowerVibrant = 0
-            for (r in 0 until 8) {
-                val y = (topY + ((botY - topY) * (r + 0.5f) / 8f)).toInt().coerceIn(0, frame.height - 1)
+            var hdrVib = 0
+            for (ny in headerYs) {
+                val y = (ny * frame.height).toInt().coerceIn(0, frame.height - 1)
                 Color.colorToHSV(frame.getPixel(x, y), hsv)
-                val h = hsv[0]
-                val s = hsv[1]
-                val v = hsv[2]
+                val h = hsv[0]; val s = hsv[1]; val v = hsv[2]
                 val isGrassOrForest = h in 58f..135f && s < 0.72f && v < 0.80f
-                val isVibrantCardPixel = !isGrassOrForest && s >= 0.30f && v >= 0.30f
-                // Pale/white troops (Wall Breaker skull, Healer wings, Skeletons) have bright low-sat body pixels!
-                val isBrightPortraitPixel = r >= 4 && !isGrassOrForest && s < 0.30f && v >= 0.58f
-                if (isVibrantCardPixel || isBrightPortraitPixel) {
-                    if (r < 4) upperVibrant++ else lowerVibrant++
+                if (!isGrassOrForest && s >= 0.28f && v >= 0.28f) {
+                    hdrVib++
                 }
             }
-            // Real active cards (Troops, CC, Heroes, Spells) fill BOTH top header and lower artwork!
-            // Empty dashed slots with a rock/bush peeking through fail this two-half requirement.
-            colActive[c] = upperVibrant >= 2 && lowerVibrant >= 2
+            var bodyNonEmpty = 0
+            for (ny in bodyYs) {
+                val y = (ny * frame.height).toInt().coerceIn(0, frame.height - 1)
+                Color.colorToHSV(frame.getPixel(x, y), hsv)
+                val h = hsv[0]; val s = hsv[1]; val v = hsv[2]
+                val isGrassOrForest = h in 58f..135f && s < 0.72f && v < 0.80f
+                // Accept vibrant artwork, bright skull/wings (Wall Breaker/Healer), OR tinted dark armor (P.E.K.K.A)
+                val isArtwork = !isGrassOrForest && (
+                    (s >= 0.22f && v >= 0.20f) ||
+                        (s < 0.22f && v >= 0.55f)
+                    )
+                if (isArtwork) bodyNonEmpty++
+            }
+            colStrongHeader[c] = hdrVib >= 3
+            colActive[c] = (hdrVib >= 2 && bodyNonEmpty >= 2) || (hdrVib >= 3 && bodyNonEmpty >= 1)
+        }
+
+        // Bridge 1-column portrait shadows (e.g. Wall Breaker dark eye sockets) ONLY where top header is solid
+        for (c in 1 until cols - 1) {
+            if (!colActive[c] && colActive[c - 1] && colActive[c + 1] && colStrongHeader[c]) {
+                colActive[c] = true
+            }
         }
 
         val cards = mutableListOf<DetectedTroopCard>()
@@ -286,11 +302,11 @@ object AutoTroopBarDetector {
                 runStart = c
             } else if (!active && runStart >= 0) {
                 val runLen = c - runStart
-                if (runLen >= 3) {
+                if (runLen >= 4) {
                     val leftNorm = barRoi.left + (barRoi.width * runStart / cols)
                     val rightNorm = barRoi.left + (barRoi.width * c / cols)
                     val segW = rightNorm - leftNorm
-                    val subCount = kotlin.math.round(segW / 0.064f).toInt().coerceIn(1, 12)
+                    val subCount = kotlin.math.round(segW / 0.062f).toInt().coerceIn(1, 12)
                     val stepW = segW / subCount
                     for (k in 0 until subCount) {
                         val cx = (leftNorm + stepW * (k + 0.5f)).coerceIn(0.05f, 0.95f)
