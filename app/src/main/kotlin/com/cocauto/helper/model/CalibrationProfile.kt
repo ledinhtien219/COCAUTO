@@ -70,7 +70,7 @@ data class CalibrationProfile(
     val homeDarkElixirRoi: NormRect = NormRect(0.800f, 0.172f, 0.935f, 0.225f),
     val lootCartPoint: NormPoint = NormPoint(0.180f, 0.250f),
     val clanCastlePoint: NormPoint = NormPoint(0.490f, 0.480f),
-    val boatToBuilderBase: NormPoint = NormPoint(0.240f, 0.820f),
+    val boatToBuilderBase: NormPoint = NormPoint(0.260f, 0.620f),
     val labShortcutPoint: NormPoint = NormPoint(0.935f, 0.765f),
     val labMenuRoi: NormRect = NormRect(0.180f, 0.220f, 0.820f, 0.780f),
     val labStartButton: NormPoint = NormPoint(0.700f, 0.790f),
@@ -101,9 +101,9 @@ data class CalibrationProfile(
     val deployLeft: NormPoint = NormPoint(0.195f, 0.455f),
 
     // Builder Base buttons
-    val bbAttackButton: NormPoint = NormPoint(0.075f, 0.875f),
-    val bbFindNowButton: NormPoint = NormPoint(0.720f, 0.680f),
-    val bbBoatReturnHome: NormPoint = NormPoint(0.760f, 0.210f),
+    val bbAttackButton: NormPoint = NormPoint(0.095f, 0.875f),
+    val bbFindNowButton: NormPoint = NormPoint(0.700f, 0.655f),
+    val bbBoatReturnHome: NormPoint = NormPoint(0.739f, 0.333f),
     val bbClockTowerPoint: NormPoint = NormPoint(0.350f, 0.280f),
     val bbClockBoostButton: NormPoint = NormPoint(0.500f, 0.830f),
 ) {

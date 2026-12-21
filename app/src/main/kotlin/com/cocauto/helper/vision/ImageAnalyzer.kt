@@ -392,6 +392,61 @@ object ImageAnalyzer {
     }
 
     /**
+     * Reliably distinguishes Builder Base ("Căn cứ Thợ xây") from Home Village ("Làng Chính") in <1ms:
+     * 1. Builder Base has nocturnal blue-teal grass (HSV H 135..200) vs Home Village's sunny yellow-green (H 62..118).
+     * 2. Builder Base has ONLY 2 resource bars above Gems, so the green "+" Gem icon sits at row 3 (y ~ 0.17..0.22),
+     *    whereas Home Village has Dark Elixir at row 3 and Gems down at row 4 (y ~ 0.24..0.29)!
+     */
+    fun isBuilderBaseVillage(frame: Bitmap): Boolean {
+        if (frame.isRecycled || frame.width < 200 || frame.height < 120) return false
+        val hsv = FloatArray(3)
+
+        // Check 1: Green "+" Gem button at Row 3 (x 0.805..0.850, y 0.165..0.215)
+        var row3GreenVotes = 0
+        val gxStart = (frame.width * 0.805f).toInt()
+        val gxEnd = (frame.width * 0.850f).toInt()
+        val gyStart = (frame.height * 0.165f).toInt()
+        val gyEnd = (frame.height * 0.215f).toInt()
+        for (r in 0 until 6) {
+            val py = (gyStart + (gyEnd - gyStart) * (r + 0.5f) / 6f).toInt().coerceIn(0, frame.height - 1)
+            for (c in 0 until 8) {
+                val px = (gxStart + (gxEnd - gxStart) * (c + 0.5f) / 8f).toInt().coerceIn(0, frame.width - 1)
+                Color.colorToHSV(frame.getPixel(px, py), hsv)
+                if (hsv[0] in 82f..150f && hsv[1] >= 0.48f && hsv[2] >= 0.45f) {
+                    row3GreenVotes++
+                }
+            }
+        }
+        val hasRow3GemPlus = row3GreenVotes >= 8
+
+        // Check 2: Nocturnal blue-teal grass/forest vs daytime sunny yellow-green grass
+        var tealNightVotes = 0
+        var sunnyDayVotes = 0
+        val cols = 16
+        val rows = 10
+        for (r in 0 until rows) {
+            val ny = 0.22f + 0.56f * (r + 0.5f) / rows
+            val py = (ny * frame.height).toInt().coerceIn(0, frame.height - 1)
+            for (c in 0 until cols) {
+                val nx = 0.16f + 0.66f * (c + 0.5f) / cols
+                val px = (nx * frame.width).toInt().coerceIn(0, frame.width - 1)
+                Color.colorToHSV(frame.getPixel(px, py), hsv)
+                val h = hsv[0]; val s = hsv[1]; val v = hsv[2]
+                if (s >= 0.22f && v in 0.16f..0.88f) {
+                    when {
+                        h in 132f..205f && v <= 0.66f -> tealNightVotes++
+                        h in 64f..114f && v >= 0.46f -> sunnyDayVotes++
+                    }
+                }
+            }
+        }
+        // Requiring Row-3 green "+" Gem button ensures we distinguish Builder Base VILLAGE from BOTH:
+        // - Home Village (which has Dark Elixir at Row 3, Gems at Row 4)
+        // - Active Builder Base Battle (which hides the top-right Gem bar completely!)
+        return hasRow3GemPlus && tealNightVotes >= 6 && tealNightVotes >= sunnyDayVotes
+    }
+
+    /**
      * Scans the outer playable grass perimeter of a zoomed-out village for respawnable obstacles
      * (trees, bushes, fallen trunks, mushrooms, small stones) contrasting against flat grass.
      * Always excludes HUD edges and dense outer forest trees outside the village border.

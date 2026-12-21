@@ -932,8 +932,9 @@ object GemQuestParser {
     }
 
     private fun stripTrailingOcrDigits(raw: String): String {
-        // Strip stray XP/Gem digits ML Kit occasionally appends to the end of a long description line (e.g. "...Thợ xây 200O50")
-        return raw.replace(Regex("""\s+[0-9OoIl|]{3,8}\s*$"""), "").trim()
+        // Strip stray XP/Gem digits ML Kit occasionally appends to the end of a long description line
+        // (e.g. "...Thợ xây 200O50" or "...Trận chiến Thợ xâys0001000")
+        return raw.replace(Regex("""(?:\s+[0-9OoIl|Ss]{3,10}|[sS][0-9OoIl|]{4,10})\s*$"""), "").trim()
     }
 
     private fun looksGarbledTitle(raw: String): Boolean {

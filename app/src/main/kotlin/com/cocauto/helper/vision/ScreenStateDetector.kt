@@ -47,7 +47,12 @@ class ScreenStateDetector(
 
         // Fast SINGLE full-frame OCR pass — classifies every game screen in ~100-140ms!
         val fullOcr = ocrEngine.recognizeRoi(frame, NormRect(0f, 0f, 1f, 1f), enhance = false)
-        classifyFromLines(fullOcr.lines, calibration)?.let { return it }
+        classifyFromLines(fullOcr.lines, calibration)?.let { classified ->
+            if (classified.state == GameScreenState.HOME_VILLAGE && ImageAnalyzer.isBuilderBaseVillage(frame)) {
+                return classified.copy(state = GameScreenState.BUILDER_BASE)
+            }
+            return classified
+        }
 
         // Lightweight parallel fallback ONLY when single pass couldn't classify (e.g. heavily stylized text)
         return coroutineScope {
