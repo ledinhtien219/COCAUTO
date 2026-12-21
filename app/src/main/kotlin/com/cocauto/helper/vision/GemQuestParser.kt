@@ -41,8 +41,9 @@ object GemQuestParser {
             source = GemQuestSource.HOME_ACHIEVEMENT,
             actionType = GemQuestActionType.MANUAL_ONLY,
             matcher = { n ->
-                n.contains("ban do chien dich") || n.contains("campaign map") ||
-                    n.contains("yeu tinh") || n.contains("goblin") ||
+                n.contains("ban do chien") || n.contains("campaign map") ||
+                    n.contains("yeu tinh") || n.contains("yeu tin") || n.contains("yeu fin") ||
+                    n.contains("bon yeu") || n.contains("goblin") ||
                     n.contains("rong khong lo") || n.contains("m.o.m.m.a") || n.contains("m.0.m.m.a")
             },
         ),
@@ -177,7 +178,7 @@ object GemQuestParser {
             key = "bb_upgrade_hall",
             displayTitle = "Nâng cấp Hội trường Thợ xây",
             source = GemQuestSource.BUILDER_ACHIEVEMENT,
-            actionType = GemQuestActionType.UPGRADE_BUILDING,
+            actionType = GemQuestActionType.MANUAL_ONLY,
             matcher = { n -> (n.contains("nang cap") || n.contains("upgrade")) && (n.contains("hoi truong tho xay") || n.contains("builder hall") || n.contains("sanh tho xay")) },
         ),
         CanonicalAchievement(

@@ -198,15 +198,23 @@ class AutoQuestGemEngine {
                         if (fullDestruction) " (đánh hết để lấy sao/phá nhà)!" else "!",
                     LogLevel.SUCCESS,
                 )
-                builderBaseEngine.runBuilderBaseCycle(
+                val foughtAny = builderBaseEngine.runBuilderBaseCycle(
                     ctx = ctx,
                     travelFromHome = true,
                     overrideRounds = rounds,
                     forceFullDestruction = fullDestruction,
                 )
-                // Always recheck immediately right after returning from a Builder Base trip!
-                BotStateStore.recordQuestActionTick(reset = true)
-                recheckFocusedQuest(ctx, target)
+                if (foughtAny) {
+                    BotStateStore.recordQuestActionTick(reset = true)
+                    recheckFocusedQuest(ctx, target)
+                } else {
+                    BotStateStore.setQuestCooldown(
+                        questId = target.id,
+                        durationMs = 5 * 60_000L,
+                        reason = "Tạm không sang được thuyền Căn cứ Thợ xây",
+                    )
+                    refreshActiveTargetInStore(cfg)
+                }
                 return
             }
 
@@ -765,7 +773,20 @@ class AutoQuestGemEngine {
                     emptyList()
                 }
                 val parsedQuests = if (collectQuests) {
-                    GemQuestParser.parseQuestsFromOcrLines(ocr.lines, source)
+                    val primary = GemQuestParser.parseQuestsFromOcrLines(ocr.lines, source)
+                    // If any row had Gem=0 (e.g. ML Kit merged description + XP/Gem), run a fast clean
+                    // crop of ONLY the Reward+Progress right-side columns (x 0.54..0.97) to recover exact Gems!
+                    if (primary.any { it.gemReward == 0 } && source != GemQuestSource.SEASON_CHALLENGE) {
+                        val rewardOcr = ctx.ocrEngine.recognizeRoi(
+                            frame,
+                            NormRect(0.54f, 0.18f, 0.97f, 0.985f),
+                            enhance = true,
+                        )
+                        val combinedLines = ocr.lines + rewardOcr.lines
+                        GemQuestParser.parseQuestsFromOcrLines(combinedLines, source)
+                    } else {
+                        primary
+                    }
                 } else {
                     emptyList()
                 }

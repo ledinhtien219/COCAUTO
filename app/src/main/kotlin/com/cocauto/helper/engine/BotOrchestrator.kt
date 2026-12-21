@@ -110,6 +110,12 @@ class BotOrchestrator(
                         continue
                     }
 
+                    GameScreenState.BATTLE_ACTIVE -> {
+                        BotStateStore.setAction("Đang trong trận chiến — theo dõi chờ tổng kết...", GameScreenState.BATTLE_ACTIVE)
+                        ctx.sleep(1_200L)
+                        continue
+                    }
+
                     GameScreenState.ATTACK_MENU -> {
                         BotStateStore.setAction("Đang ở menu Chiến đấu — tìm trận ngay!", GameScreenState.ATTACK_MENU)
                         homeFarmEngine.runAttackCycle(ctx, alreadyInAttackMenu = true)

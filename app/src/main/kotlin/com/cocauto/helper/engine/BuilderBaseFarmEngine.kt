@@ -32,23 +32,27 @@ class BuilderBaseFarmEngine {
 
         // Pan southwest shoreline into open view so the 2026 bottom-left Events HUD never covers the boat!
         val panAttempts = listOf(
-            NormPoint(0.34f, 0.72f) to NormPoint(0.72f, 0.28f),
-            NormPoint(0.30f, 0.74f) to NormPoint(0.76f, 0.24f),
+            NormPoint(0.32f, 0.74f) to NormPoint(0.76f, 0.24f),
+            NormPoint(0.28f, 0.76f) to NormPoint(0.80f, 0.22f),
         )
-        val boatTapCandidates = listOf(
+        val fallbackBoatPoints = listOf(
             NormPoint(0.260f, 0.620f),
-            NormPoint(0.250f, 0.645f),
+            NormPoint(0.245f, 0.680f),
         )
 
         for (attempt in panAttempts.indices) {
             ctx.ensureRunning()
             val (from, to) = panAttempts[attempt]
-            ctx.swipe(from = from, to = to, durationMs = 380L)
-            ctx.sleep(520L)
+            ctx.swipe(from = from, to = to, durationMs = 400L)
+            ctx.sleep(560L)
 
-            val tapPt = boatTapCandidates[attempt]
+            val detectedBoat = ctx.withFrame { frame -> ImageAnalyzer.findBuilderBoatPoint(frame, isReturnBoat = false) }
+            val tapPt = detectedBoat ?: fallbackBoatPoints[attempt]
+            if (detectedBoat != null) {
+                BotStateStore.log("⛵ Nhận diện đúng thuyền Thợ xây tại (${"%.2f".format(tapPt.x)}, ${"%.2f".format(tapPt.y)})!", LogLevel.INFO)
+            }
             ctx.tap(tapPt, delayAfter = false)
-            ctx.sleep(2_600L)
+            ctx.sleep(2_800L)
 
             val arrived = ctx.withFrame { frame -> ImageAnalyzer.isBuilderBaseVillage(frame) } ?: false
             if (arrived) {
@@ -57,7 +61,6 @@ class BuilderBaseFarmEngine {
                 ctx.sleep(350L)
                 return true
             }
-            // Dismiss any accidental popup/building selection before retrying
             closeAnyStrayModal(ctx)
         }
 
@@ -86,11 +89,13 @@ class BuilderBaseFarmEngine {
         for (attempt in panAttempts.indices) {
             ctx.ensureRunning()
             val (from, to) = panAttempts[attempt]
-            ctx.swipe(from = from, to = to, durationMs = 380L)
-            ctx.sleep(520L)
+            ctx.swipe(from = from, to = to, durationMs = 400L)
+            ctx.sleep(560L)
 
-            ctx.tap(returnBoatCandidates[attempt], delayAfter = false)
-            ctx.sleep(2_600L)
+            val detectedReturn = ctx.withFrame { frame -> ImageAnalyzer.findBuilderBoatPoint(frame, isReturnBoat = true) }
+            val tapPt = detectedReturn ?: returnBoatCandidates[attempt]
+            ctx.tap(tapPt, delayAfter = false)
+            ctx.sleep(2_800L)
 
             val backHome = ctx.withFrame { frame -> !ImageAnalyzer.isBuilderBaseVillage(frame) } ?: true
             if (backHome) {
@@ -109,16 +114,16 @@ class BuilderBaseFarmEngine {
         travelFromHome: Boolean,
         overrideRounds: Int? = null,
         forceFullDestruction: Boolean = false,
-    ) {
+    ): Boolean {
         val cfg = ctx.config.builderBase
         if (travelFromHome) {
             val arrived = switchToBuilderBase(ctx)
-            if (!arrived) return
+            if (!arrived) return false
         } else {
             val onBuilder = ctx.withFrame { frame -> ImageAnalyzer.isBuilderBaseVillage(frame) } ?: false
             if (!onBuilder) {
                 val arrived = switchToBuilderBase(ctx)
-                if (!arrived) return
+                if (!arrived) return false
             }
         }
 
@@ -130,6 +135,7 @@ class BuilderBaseFarmEngine {
         }
 
         val rounds = (overrideRounds ?: cfg.attacksPerCycle).coerceIn(1, 30)
+        var completedRounds = 0
         for (round in 1..rounds) {
             ctx.ensureRunning()
             val onBuilder = ctx.withFrame { frame -> ImageAnalyzer.isBuilderBaseVillage(frame) } ?: false
@@ -138,13 +144,16 @@ class BuilderBaseFarmEngine {
                 break
             }
             BotStateStore.setAction("Nhà Thợ Xây: trận $round/$rounds", GameScreenState.BUILDER_BASE)
-            executeSingleBuilderAttack(ctx, forceFullDestruction = forceFullDestruction)
+            if (executeSingleBuilderAttack(ctx, forceFullDestruction = forceFullDestruction)) {
+                completedRounds++
+            }
             ctx.sleep(1_400L)
         }
 
         if (travelFromHome) {
             switchBackToHomeVillage(ctx)
         }
+        return completedRounds > 0
     }
 
     private suspend fun collectBuilderResources(ctx: BotExecutionContext) {
@@ -200,7 +209,7 @@ class BuilderBaseFarmEngine {
     private suspend fun executeSingleBuilderAttack(
         ctx: BotExecutionContext,
         forceFullDestruction: Boolean = false,
-    ) {
+    ): Boolean {
         val cfg = ctx.config.builderBase
         val cal = ctx.calibration
 
@@ -233,16 +242,16 @@ class BuilderBaseFarmEngine {
         if (findNowTap == null) {
             BotStateStore.log("Không thấy nút 'Tìm ngay!' của Nhà Thợ Xây — đóng hộp thoại tránh bấm nhầm!", LogLevel.WARN)
             closeAnyStrayModal(ctx)
-            return
+            return false
         }
 
         BotStateStore.setAction("Nhà Thợ Xây: bấm Tìm ngay!", GameScreenState.ATTACK_MENU)
         ctx.tap(findNowTap, delayAfter = false)
         ctx.sleep(1_400L)
 
-        // 3. Wait until matchmaking clouds clear into a REAL Builder Base battle!
+        // 3. Wait up to 55s until Builder Base dark-cloud matchmaking clears into a REAL battle!
         var enteredBattle = false
-        val waitDeadline = System.currentTimeMillis() + 30_000L
+        val waitDeadline = System.currentTimeMillis() + 55_000L
         while (System.currentTimeMillis() < waitDeadline) {
             ctx.ensureRunning()
             val analysis = ctx.withFrame { frame ->
@@ -256,16 +265,16 @@ class BuilderBaseFarmEngine {
                 GameScreenState.DISCONNECTED_DIALOG -> {
                     analysis.suggestedTapPoint?.let { ctx.tap(it, delayAfter = false) }
                     ctx.sleep(2_500L)
-                    return
+                    return false
                 }
-                else -> ctx.sleep(600L)
+                else -> ctx.sleep(650L)
             }
         }
 
         if (!enteredBattle) {
             BotStateStore.log("Quá thời gian vào trận Nhà Thợ Xây — hủy lượt này an toàn!", LogLevel.WARN)
             closeAnyStrayModal(ctx)
-            return
+            return false
         }
 
         // 4. Zoom out & detect REAL live Builder Base troop/hero cards + battlefield edges!
@@ -327,14 +336,15 @@ class BuilderBaseFarmEngine {
             ctx.ensureRunning()
             ctx.tap(slotPt, delayAfter = false)
             ctx.sleep(110L)
-            val targetPt = dropPoints[idx % dropPoints.size]
-            repeat(if (idx == 0) 1 else 3) {
+            val dropCount = if (idx == 0) 1 else 5
+            for (d in 0 until dropCount) {
+                val targetPt = dropPoints[(idx + d) % dropPoints.size]
                 ctx.tap(targetPt, delayAfter = false)
-                ctx.sleep(85L)
+                ctx.sleep(80L)
             }
         }
 
-        // 5. Monitor battle, activate Battle Machine & troop abilities periodically, and return home cleanly!
+        // 5. Monitor battle, activate Battle Machine & ALL Builder Base troop abilities periodically, and return home cleanly!
         val battleStartMs = System.currentTimeMillis()
         val useFastSurrender = cfg.fastSurrenderMode && !forceFullDestruction
         val limitMs = if (useFastSurrender) {
@@ -350,8 +360,9 @@ class BuilderBaseFarmEngine {
             ctx.ensureRunning()
             val now = System.currentTimeMillis()
             if (now - lastAbilityTapMs >= heroSpamIntervalMs && deploySlots.isNotEmpty()) {
-                // Tap Hero (slot 0) + active troop slots to trigger Builder Base active abilities!
-                for (slotPt in deploySlots.take(4)) {
+                // Tap Hero (slot 0) + all deployed Builder Base troop slots to trigger active abilities
+                // (Battle Machine hammer, Boxer Giant shield, Bomber Big Bomb, Raged Barb, etc.)!
+                for (slotPt in deploySlots.take(6)) {
                     ctx.tap(slotPt, delayAfter = false)
                     ctx.sleep(65L)
                 }
@@ -367,12 +378,12 @@ class BuilderBaseFarmEngine {
                     ctx.sleep(1_800L)
                     BotStateStore.updateStats { it.copy(builderBaseAttacks = it.builderBaseAttacks + 1) }
                     BotStateStore.log("⚔️ Hoàn thành 1 trận Căn cứ Thợ xây!", LogLevel.SUCCESS)
-                    return
+                    return true
                 }
                 GameScreenState.BUILDER_BASE, GameScreenState.HOME_VILLAGE -> {
                     BotStateStore.updateStats { it.copy(builderBaseAttacks = it.builderBaseAttacks + 1) }
                     BotStateStore.log("⚔️ Đã xong trận Căn cứ Thợ xây!", LogLevel.SUCCESS)
-                    return
+                    return true
                 }
                 GameScreenState.POPUP_DIALOG -> {
                     ctx.tap(analysis.suggestedTapPoint ?: NormPoint(0.50f, 0.85f), delayAfter = false)
@@ -402,6 +413,7 @@ class BuilderBaseFarmEngine {
             if (useFastSurrender) "⚔️ Xong vòng farm nhanh Nhà Thợ Xây." else "⚔️ Kết thúc trận Căn cứ Thợ xây.",
             LogLevel.SUCCESS,
         )
+        return true
     }
 
     private suspend fun closeAnyStrayModal(ctx: BotExecutionContext) {

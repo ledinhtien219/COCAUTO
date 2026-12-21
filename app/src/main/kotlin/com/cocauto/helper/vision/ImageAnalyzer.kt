@@ -447,6 +447,95 @@ object ImageAnalyzer {
     }
 
     /**
+     * Dynamically locates the Master Builder's Boat (red-and-white striped sail sitting on deep
+     * ocean blue water) at ANY zoom level or aspect ratio:
+     * - [isReturnBoat] = false: southwest Home Village shore (x 0.12..0.44, y 0.34..0.80)
+     * - [isReturnBoat] = true: northeast Builder Base dock (x 0.52..0.86, y 0.18..0.62)
+     */
+    fun findBuilderBoatPoint(frame: Bitmap, isReturnBoat: Boolean): NormPoint? {
+        if (frame.isRecycled || frame.width < 200 || frame.height < 120) return null
+        val hsv = FloatArray(3)
+        val xMin = if (isReturnBoat) (frame.width * 0.52f).toInt() else (frame.width * 0.14f).toInt()
+        val xMax = if (isReturnBoat) (frame.width * 0.86f).toInt() else (frame.width * 0.42f).toInt()
+        val yMin = if (isReturnBoat) (frame.height * 0.18f).toInt() else (frame.height * 0.34f).toInt()
+        val yMax = if (isReturnBoat) (frame.height * 0.62f).toInt() else (frame.height * 0.78f).toInt()
+        val step = (frame.width / 180).coerceIn(6, 16)
+
+        val sailHits = mutableListOf<Pair<Int, Int>>()
+        var y = yMin
+        while (y < yMax) {
+            var x = xMin
+            while (x < xMax) {
+                Color.colorToHSV(frame.getPixel(x, y), hsv)
+                val h = hsv[0]; val s = hsv[1]; val v = hsv[2]
+                // Crimson red sail stripe (strictly H <= 11 or >= 348 to reject orange Clan Capital balloons!)
+                val isCrimsonSail = (h <= 11f || h >= 348f) && s >= 0.52f && v >= 0.45f
+                if (isCrimsonSail && hasAdjacentWhiteStripeAndOcean(frame, x, y, step)) {
+                    sailHits.add(x to y)
+                }
+                x += step
+            }
+            y += step
+        }
+        if (sailHits.size < 2) return null
+
+        val radius = frame.width * 0.045
+        var bestCluster: List<Pair<Int, Int>> = emptyList()
+        for (pt in sailHits) {
+            val cluster = sailHits.filter { o ->
+                hypot((o.first - pt.first).toDouble(), (o.second - pt.second).toDouble()) <= radius
+            }
+            if (cluster.size > bestCluster.size) bestCluster = cluster
+        }
+        if (bestCluster.size < 2) return null
+
+        val avgX = bestCluster.map { it.first }.average().toFloat() / frame.width
+        val avgY = (bestCluster.map { it.second }.average().toFloat() / frame.height + 0.015f).coerceIn(0.15f, 0.84f)
+        return NormPoint(avgX.coerceIn(0.12f, 0.88f), avgY)
+    }
+
+    private fun hasAdjacentWhiteStripeAndOcean(frame: Bitmap, cx: Int, cy: Int, step: Int): Boolean {
+        val hsv = FloatArray(3)
+        var hasWhite = false
+        var oceanVotes = 0
+
+        // Check close neighbors for pure white vertical sail stripe
+        val nearR = (step * 1.6f).toInt().coerceAtLeast(6)
+        val nearOffsets = arrayOf(
+            intArrayOf(-nearR, 0), intArrayOf(nearR, 0),
+            intArrayOf(-nearR / 2, 0), intArrayOf(nearR / 2, 0),
+            intArrayOf(0, -nearR), intArrayOf(0, nearR),
+        )
+        for (o in nearOffsets) {
+            val px = (cx + o[0]).coerceIn(0, frame.width - 1)
+            val py = (cy + o[1]).coerceIn(0, frame.height - 1)
+            Color.colorToHSV(frame.getPixel(px, py), hsv)
+            if (hsv[1] <= 0.24f && hsv[2] >= 0.72f) {
+                hasWhite = true
+                break
+            }
+        }
+        if (!hasWhite) return false
+
+        // Check surrounding ring (~4% screen width away) for deep ocean blue water
+        val oceanR = (frame.width * 0.045f).toInt().coerceAtLeast(36)
+        val oceanOffsets = arrayOf(
+            intArrayOf(-oceanR, 0), intArrayOf(oceanR, 0),
+            intArrayOf(0, -oceanR), intArrayOf(0, oceanR),
+            intArrayOf(-oceanR, oceanR), intArrayOf(oceanR, -oceanR),
+        )
+        for (o in oceanOffsets) {
+            val px = (cx + o[0]).coerceIn(0, frame.width - 1)
+            val py = (cy + o[1]).coerceIn(0, frame.height - 1)
+            Color.colorToHSV(frame.getPixel(px, py), hsv)
+            if (hsv[0] in 182f..226f && hsv[1] >= 0.30f && hsv[2] in 0.16f..0.72f) {
+                oceanVotes++
+            }
+        }
+        return oceanVotes >= 2
+    }
+
+    /**
      * Scans the outer playable grass perimeter of a zoomed-out village for respawnable obstacles
      * (trees, bushes, fallen trunks, mushrooms, small stones) contrasting against flat grass.
      * Always excludes HUD edges and dense outer forest trees outside the village border.

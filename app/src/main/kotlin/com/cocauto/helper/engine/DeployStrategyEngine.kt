@@ -71,7 +71,7 @@ object DeployStrategyEngine {
         focusedEdges: Set<DeployEdge>,
         battleField: BattleFieldLayout?,
         pointsPerEdge: Int = 7,
-        outwardOffset: Float = 0.072f,
+        outwardOffset: Float = 0.088f,
     ): List<NormPoint> {
         if (battleField == null || !battleField.hasDetectedBuildings) {
             return planDropPoints(strategy, calibration, focusedEdges, pointsPerEdge, insetTowardCenter = 0f)
@@ -79,26 +79,43 @@ object DeployStrategyEngine {
 
         val c = battleField.baseCenter
         val b = battleField.baseBounds
-        val maxHalfX = ((calibration.deployRight.x - calibration.deployLeft.x) * 0.5f + 0.025f).coerceIn(0.26f, 0.38f)
-        val halfX = (b.width * 0.5f + outwardOffset + 0.055f).coerceIn(0.22f, maxHalfX)
-        val halfY = (b.height * 0.5f + outwardOffset + 0.050f).coerceIn(0.22f, 0.36f)
+        // Push the deploy diamond generously OUTSIDE wide TH9-TH17 outer collectors/barracks red zones
+        // (reaching x = 0.135..0.865 and y = 0.065..0.805 on zoomed-out landscape grass!)
+        val maxHalfX = ((calibration.deployRight.x - calibration.deployLeft.x) * 0.5f + 0.085f).coerceIn(0.32f, 0.40f)
+        val halfX = (b.width * 0.5f + outwardOffset + 0.085f).coerceIn(0.28f, maxHalfX)
+        val halfY = (b.height * 0.5f + outwardOffset + 0.075f).coerceIn(0.28f, 0.41f)
 
         val dynamicCal = calibration.copy(
-            deployTop = NormPoint(c.x.coerceIn(0.38f, 0.62f), (c.y - halfY).coerceIn(0.080f, 0.16f)),
-            deployBottom = NormPoint(c.x.coerceIn(0.38f, 0.62f), (c.y + halfY).coerceIn(0.70f, 0.790f)),
-            deployLeft = NormPoint((c.x - halfX).coerceIn((calibration.deployLeft.x - 0.02f).coerceAtLeast(0.15f), 0.30f), c.y.coerceIn(0.38f, 0.52f)),
-            deployRight = NormPoint((c.x + halfX).coerceIn(0.70f, (calibration.deployRight.x + 0.02f).coerceAtMost(0.85f)), c.y.coerceIn(0.38f, 0.52f)),
+            deployTop = NormPoint(c.x.coerceIn(0.42f, 0.58f), (c.y - halfY).coerceIn(0.055f, 0.125f)),
+            deployBottom = NormPoint(c.x.coerceIn(0.42f, 0.58f), (c.y + halfY).coerceIn(0.735f, 0.815f)),
+            deployLeft = NormPoint((c.x - halfX).coerceIn(0.130f, 0.230f), c.y.coerceIn(0.40f, 0.50f)),
+            deployRight = NormPoint((c.x + halfX).coerceIn(0.770f, 0.870f), c.y.coerceIn(0.40f, 0.50f)),
         )
         return planDropPoints(strategy, dynamicCal, focusedEdges, pointsPerEdge, insetTowardCenter = 0f).map { pt ->
-            // Dodge tight top-corner walls where bases often touch y=0.10..0.15 by shifting slightly out to open grass flanks
-            if (pt.y < 0.165f && pt.x in 0.42f..0.58f) {
-                val shiftedX = if (pt.x < c.x) (pt.x - 0.075f) else (pt.x + 0.075f)
-                clampToSafeBattleGrass(NormPoint(shiftedX, (pt.y + 0.035f).coerceAtMost(0.22f)))
+            // Dodge tight top-corner walls where wide bases touch y=0.08..0.15 by shifting out onto open grass flanks
+            if (pt.y < 0.175f && pt.x in 0.40f..0.60f) {
+                val shiftedX = if (pt.x < c.x) (pt.x - 0.095f) else (pt.x + 0.095f)
+                clampToSafeBattleGrass(NormPoint(shiftedX, (pt.y + 0.045f).coerceAtMost(0.23f)))
             } else {
                 pt
             }
         }
     }
+
+    /**
+     * Guaranteed far-outer green grass flank spots (left & right corners outside ANY wide base's red zone)
+     * used as Phase-4 cleanup fallback whenever a troop stack hit a wide-base red edge in Phase 1!
+     */
+    private fun outerFlankBackupGrassPoints(): List<NormPoint> = listOf(
+        NormPoint(0.155f, 0.455f),
+        NormPoint(0.205f, 0.350f),
+        NormPoint(0.205f, 0.560f),
+        NormPoint(0.845f, 0.455f),
+        NormPoint(0.795f, 0.350f),
+        NormPoint(0.795f, 0.560f),
+        NormPoint(0.280f, 0.245f),
+        NormPoint(0.720f, 0.245f),
+    )
 
     /**
      * Pure testable planner placing EVERY Spell strictly INSIDE the enemy village:
@@ -279,21 +296,14 @@ object DeployStrategyEngine {
             deploySpellCards(ctx, offensiveSpells, cfg, cal, battleField, SpellStyle.CORE_OFFENSIVE)
         }
 
-        // 5. PHASE 4 — Fast cleanup pass ONLY for leftover TROOPS (STRICTLY excluding Spells & Heroes!)
+        // 5. PHASE 4 — Fast cleanup pass ONLY for leftover TROOPS using GUARANTEED far-outer grass flanks
+        //    (so even on an ultra-wide TH9-TH17 base, 100% of P.E.K.K.A / Giants / Archers NEVER stay stuck!)
         ctx.ensureRunning()
-        ctx.sleep(180L)
+        ctx.sleep(200L)
         val remainingTroops = scanAvailableCards(ctx).filter { it.kind == CardKind.TROOP }
         if (remainingTroops.isNotEmpty()) {
-            BotStateStore.setAction("Thả nốt ${remainingTroops.size} ô lính còn lại")
-            val widerGrassPoints = planSmartTroopDropPoints(
-                strategy = cfg.deployStrategy,
-                calibration = cal,
-                focusedEdges = cfg.focusedEdges,
-                battleField = battleField,
-                pointsPerEdge = 6,
-                outwardOffset = 0.120f,
-            )
-            deployTroopCardsBatch(ctx, remainingTroops, widerGrassPoints, divisor = 1)
+            BotStateStore.setAction("Thả nốt ${remainingTroops.size} ô lính còn lại ra rìa cỏ ngoài")
+            deployTroopCardsBatch(ctx, remainingTroops, outerFlankBackupGrassPoints(), divisor = 1)
         }
 
         // 6. PHASE 5 — Wait for troops to push inside walls, then drop Support Spells (Heal/Rage/Jump) ON TROOPS!
@@ -445,8 +455,8 @@ object DeployStrategyEngine {
     }
 
     private fun clampToSafeBattleGrass(pt: NormPoint): NormPoint {
-        var x = pt.x.coerceIn(0.14f, 0.86f)
-        var y = pt.y.coerceIn(0.085f, 0.785f)
+        var x = pt.x.coerceIn(0.125f, 0.875f)
+        var y = pt.y.coerceIn(0.080f, 0.785f)
         // Dodge top-left Enemy Loot readout box
         if (x < 0.25f && y < 0.33f) {
             x = 0.26f

@@ -115,6 +115,15 @@ class ScreenStateDetector(
             return ScreenAnalysis(GameScreenState.POPUP_DIALOG, okTap, centerText.take(60), fullLines = lines)
         }
 
+        // 1.5. Builder Base dark-gray matchmaking screen ("Đang tìm kiếm đối thủ..." / "Searching for opponent")
+        val fullNorm = ResourceParser.normalizeForMatch(centerText)
+        if (fullNorm.contains("dang tim kiem doi thu") ||
+            fullNorm.contains("searching for opponent") ||
+            fullNorm.contains("searching for an opponent")
+        ) {
+            return ScreenAnalysis(GameScreenState.SEARCHING_CLOUDS, detailText = "BB Matchmaking", fullLines = lines)
+        }
+
         // 2. Battle Summary ("Về làng" / "Return Home" OR "Chiến thắng" / "Bại trận" / "Bạn nhận được")
         val returnLine = lines.firstOrNull {
             it.bounds.centerX in 0.28f..0.72f &&
@@ -169,11 +178,38 @@ class ScreenStateDetector(
             val isSurrenderActive = ResourceParser.normalizeForMatch(endLine.text).contains("dau hang") ||
                 ResourceParser.normalizeForMatch(endLine.text).contains("surrender")
             val hasBattleTimerBanner = lines.any {
-                it.bounds.centerY < 0.14f &&
-                    ResourceParser.normalizeForMatch(it.text).contains("ket thuc sau")
+                it.bounds.centerY < 0.16f &&
+                    (ResourceParser.normalizeForMatch(it.text).contains("ket thuc sau") ||
+                        ResourceParser.normalizeForMatch(it.text).contains("ends in"))
             }
-            if (!isSurrenderActive && !hasBattleTimerBanner &&
-                (ResourceParser.isScoutBannerText(topLeftText) || (parsedLoot.gold > 0L && parsedLoot.elixir > 0L))
+            // Once a battle earns >= 1 Star, CoC changes "Đầu hàng" back to "Kết thúc Trận chiến" AND displays
+            // "Tổng thiệt hại XX%" ("Overall Damage XX%") at the bottom-right — NEVER misclassify that as Scout!
+            val hasOverallDamageHud = lines.any { line ->
+                line.bounds.centerX > 0.68f &&
+                    line.bounds.centerY in 0.56f..0.90f &&
+                    (line.text.contains("%") ||
+                        ResourceParser.normalizeForMatch(line.text).contains("thiet hai") ||
+                        ResourceParser.normalizeForMatch(line.text).contains("damage"))
+            }
+            // Builder Base battles display "Bên phòng thủ" / "Bên tấn công" ("Defender" / "Attacker") at the top
+            // and NEVER have a "Next" button -> ALWAYS classify as BATTLE_ACTIVE so HomeFarmEngine never hijacks them!
+            val isBuilderBaseBattle = lines.any { line ->
+                line.bounds.centerY < 0.16f &&
+                    ResourceParser.normalizeForMatch(line.text).let { n ->
+                        n.contains("ben phong thu") ||
+                            n.contains("ben tan cong") ||
+                            n.contains("defender") ||
+                            n.contains("attacker")
+                    }
+            }
+            if (isBuilderBaseBattle) {
+                return ScreenAnalysis(GameScreenState.BATTLE_ACTIVE, endLine.center, "BuilderBaseBattle", fullLines = lines)
+            }
+            val hasScoutCountdown = ResourceParser.normalizeForMatch(topLeftText).let { n ->
+                n.contains("bat dau sau") || n.contains("battle starts")
+            }
+            if (!isSurrenderActive && !hasBattleTimerBanner && !hasOverallDamageHud &&
+                (hasScoutCountdown || (ResourceParser.isScoutBannerText(topLeftText) && parsedLoot.gold > 0L && parsedLoot.elixir > 0L))
             ) {
                 return ScreenAnalysis(
                     state = GameScreenState.BATTLE_SCOUT,
