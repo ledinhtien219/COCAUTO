@@ -150,6 +150,11 @@ data class BotRuntimeSnapshot(
     val stats: SessionStats = SessionStats(),
     val detectedQuests: List<GemQuestItem> = emptyList(),
     val activeQuestTarget: GemQuestItem? = null,
+    val questCooldownUntilMs: Map<String, Long> = emptyMap(),
+    val questCooldownReasons: Map<String, String> = emptyMap(),
+    val completedQuestTitlesSession: List<String> = emptyList(),
+    val activeQuestBaselineProgress: Map<String, Long> = emptyMap(),
+    val questActionsSinceLastCheck: Int = 0,
     val lastQuestScanAtMs: Long = 0L,
     val questScanInProgress: Boolean = false,
     val lastOcrTestSummary: String = "",
@@ -221,13 +226,67 @@ object BotStateStore {
         scannedAtMs: Long = System.currentTimeMillis(),
     ) {
         _runtime.update { current ->
+            val updatedBaselines = current.activeQuestBaselineProgress.toMutableMap()
+            for (q in quests) {
+                if (q.id !in updatedBaselines) {
+                    updatedBaselines[q.id] = q.currentProgress
+                } else if (q.currentProgress < (updatedBaselines[q.id] ?: 0L)) {
+                    // Quest advanced to next star tier (or progress reset) -> refresh baseline
+                    updatedBaselines[q.id] = q.currentProgress
+                }
+            }
             current.copy(
                 detectedQuests = quests,
                 activeQuestTarget = activeTarget,
+                activeQuestBaselineProgress = updatedBaselines,
                 lastQuestScanAtMs = if (quests.isNotEmpty() || scannedAtMs > 0L) scannedAtMs else current.lastQuestScanAtMs,
             )
         }
         runCatching { questsPersistListener?.invoke(quests) }
+    }
+
+    fun setQuestCooldown(questId: String, durationMs: Long, reason: String) {
+        val until = System.currentTimeMillis() + durationMs.coerceAtLeast(30_000L)
+        _runtime.update { current ->
+            current.copy(
+                questCooldownUntilMs = current.questCooldownUntilMs + (questId to until),
+                questCooldownReasons = current.questCooldownReasons + (questId to reason),
+            )
+        }
+    }
+
+    fun clearQuestCooldown(questId: String) {
+        _runtime.update { current ->
+            current.copy(
+                questCooldownUntilMs = current.questCooldownUntilMs - questId,
+                questCooldownReasons = current.questCooldownReasons - questId,
+            )
+        }
+    }
+
+    fun clearAllQuestCooldowns() {
+        _runtime.update { current ->
+            current.copy(
+                questCooldownUntilMs = emptyMap(),
+                questCooldownReasons = emptyMap(),
+            )
+        }
+    }
+
+    fun recordQuestCompletedInSession(title: String, gems: Int) {
+        val label = if (gems > 0) "$title (+$gems Gem)" else title
+        _runtime.update { current ->
+            val next = (listOf(label) + current.completedQuestTitlesSession).distinct().take(20)
+            current.copy(completedQuestTitlesSession = next)
+        }
+    }
+
+    fun recordQuestActionTick(reset: Boolean = false) {
+        _runtime.update { current ->
+            current.copy(
+                questActionsSinceLastCheck = if (reset) 0 else current.questActionsSinceLastCheck + 1,
+            )
+        }
     }
 
     fun hydrateStats(saved: SessionStats) {

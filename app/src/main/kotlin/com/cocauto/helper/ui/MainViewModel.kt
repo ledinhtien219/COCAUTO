@@ -140,10 +140,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         BotStateStore.updateConfig(updated)
         storage.saveConfig(updated)
         // Re-rank & refresh active Gem quest target immediately when user tweaks any Quest setting!
-        val currentQuests = BotStateStore.runtime.value.detectedQuests
+        val snap = BotStateStore.runtime.value
+        val currentQuests = snap.detectedQuests
         if (currentQuests.isNotEmpty()) {
-            val ranked = com.cocauto.helper.engine.GemQuestPlanner.rankQuests(currentQuests, updated.questGem)
-            val topTarget = com.cocauto.helper.engine.GemQuestPlanner.pickActiveTarget(ranked, updated.questGem)
+            val ranked = com.cocauto.helper.engine.GemQuestPlanner.rankQuests(
+                currentQuests,
+                updated.questGem,
+                snap.questCooldownUntilMs,
+            )
+            val topTarget = com.cocauto.helper.engine.GemQuestPlanner.pickActiveTarget(
+                ranked,
+                updated.questGem,
+                snap.questCooldownUntilMs,
+            )
             BotStateStore.updateRuntime {
                 it.copy(detectedQuests = ranked, activeQuestTarget = topTarget)
             }
@@ -154,11 +163,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         updateConfig { cfg ->
             val disabled = cfg.questGem.disabledQuestIds
             val next = if (questId in disabled) disabled - questId else disabled + questId
-            cfg.copy(questGem = cfg.questGem.copy(disabledQuestIds = next))
+            val nextPinned = if (questId in next && cfg.questGem.pinnedQuestId == questId) "" else cfg.questGem.pinnedQuestId
+            cfg.copy(questGem = cfg.questGem.copy(disabledQuestIds = next, pinnedQuestId = nextPinned))
         }
     }
 
+    fun pinQuest(questId: String) {
+        BotStateStore.clearQuestCooldown(questId)
+        updateConfig { cfg ->
+            val nextPinned = if (cfg.questGem.pinnedQuestId == questId) "" else questId
+            val nextDisabled = if (nextPinned.isNotBlank()) cfg.questGem.disabledQuestIds - questId else cfg.questGem.disabledQuestIds
+            cfg.copy(questGem = cfg.questGem.copy(pinnedQuestId = nextPinned, disabledQuestIds = nextDisabled))
+        }
+    }
+
+    fun moveQuestInQueue(questId: String, moveUp: Boolean) {
+        val snap = BotStateStore.runtime.value
+        val cfg = BotStateStore.config.value.questGem
+        val rankedActionable = com.cocauto.helper.engine.GemQuestPlanner.rankQuests(
+            snap.detectedQuests,
+            cfg,
+            snap.questCooldownUntilMs,
+        ).filter { !it.claimableNow && com.cocauto.helper.engine.GemQuestPlanner.isQuestEnabledForAuto(it, cfg) }
+            .map { it.id }
+            .toMutableList()
+
+        val idx = rankedActionable.indexOf(questId)
+        if (idx < 0) return
+        val targetIdx = if (moveUp) idx - 1 else idx + 1
+        if (targetIdx !in rankedActionable.indices) return
+
+        val moved = rankedActionable.removeAt(idx)
+        rankedActionable.add(targetIdx, moved)
+
+        updateConfig { current ->
+            current.copy(
+                questGem = current.questGem.copy(
+                    customQuestOrder = rankedActionable,
+                    pinnedQuestId = "",
+                ),
+            )
+        }
+    }
+
+    fun resetCustomQuestOrder() {
+        updateConfig { cfg ->
+            cfg.copy(questGem = cfg.questGem.copy(customQuestOrder = emptyList(), pinnedQuestId = ""))
+        }
+    }
+
+    fun clearQuestCooldown(questId: String) {
+        BotStateStore.clearQuestCooldown(questId)
+        val snap = BotStateStore.runtime.value
+        val cfg = BotStateStore.config.value.questGem
+        val ranked = com.cocauto.helper.engine.GemQuestPlanner.rankQuests(snap.detectedQuests, cfg, snap.questCooldownUntilMs)
+        val topTarget = com.cocauto.helper.engine.GemQuestPlanner.pickActiveTarget(ranked, cfg, snap.questCooldownUntilMs)
+        BotStateStore.updateRuntime { it.copy(detectedQuests = ranked, activeQuestTarget = topTarget) }
+    }
+
     fun clearDetectedQuests() {
+        BotStateStore.clearAllQuestCooldowns()
         BotStateStore.updateDetectedQuests(emptyList(), activeTarget = null, scannedAtMs = 0L)
     }
 

@@ -990,9 +990,43 @@ object ResourceParser {
             norm.startsWith("challenges")
     }
 
+    fun isHomeProfileTabText(raw: String): Boolean {
+        val norm = normalizeForMatch(raw)
+        return norm.contains("lang chinh") || norm.contains("home village")
+    }
+
     fun isBuilderBaseProfileTabText(raw: String): Boolean {
         val norm = normalizeForMatch(raw)
         return norm.contains("can cu tho xay") || norm.contains("builder base")
+    }
+
+    fun isProfileModalHeaderText(raw: String): Boolean {
+        val norm = normalizeForMatch(raw)
+        return norm.contains("ho so cua toi") ||
+            norm.contains("my profile") ||
+            norm.contains("thanh tich") ||
+            norm.contains("achievements")
+    }
+
+    fun isClanCastleLabelText(raw: String): Boolean {
+        val norm = normalizeForMatch(raw)
+        return norm.contains("hoi thanh") || norm.contains("clan castle")
+    }
+
+    fun isTreasuryButtonText(raw: String): Boolean {
+        val norm = normalizeForMatch(raw)
+        return norm == "ngan kho" ||
+            norm == "treasury" ||
+            norm.contains("ngan kho") ||
+            norm.contains("treasury")
+    }
+
+    fun isCollectTreasuryButtonText(raw: String): Boolean {
+        val norm = normalizeForMatch(raw)
+        return norm == "thu thap" ||
+            norm == "collect" ||
+            norm.startsWith("thu thap") ||
+            norm.startsWith("collect")
     }
 
     fun isGemBoxLabelText(raw: String): Boolean {
@@ -1053,8 +1087,10 @@ object ResourceParser {
             norm.contains("da ") ||
             norm.startsWith("da") ||
             norm.contains("tang da") ||
+            norm.contains("cuc da") ||
             norm.contains("stone") ||
             norm.contains("rock") ||
+            norm.contains("go muc") ||
             norm.contains("co dai") ||
             norm.contains("tall grass") ||
             isGemBoxLabelText(norm)

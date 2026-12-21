@@ -111,6 +111,7 @@ fun DashboardTab(
     onDownloadUpdate: (UpdateReleaseInfo) -> Unit,
     onInstallUpdate: (File) -> Unit,
     onResetStats: () -> Unit,
+    onOpenQuestsTab: () -> Unit = {},
 ) {
     val isRunning = runtime.status == BotRunStatus.RUNNING || runtime.status == BotRunStatus.WAITING_GAME
     val isPaused = runtime.status == BotRunStatus.PAUSED
@@ -318,6 +319,7 @@ fun DashboardTab(
             runtime.activeQuestTarget?.let { target ->
                 Spacer(modifier = Modifier.height(10.dp))
                 Card(
+                    onClick = onOpenQuestsTab,
                     shape = RoundedCornerShape(12.dp),
                     colors = CardDefaults.cardColors(containerColor = Color(0xFF0E2618)),
                     border = BorderStroke(1.dp, ClashEmerald.copy(alpha = 0.50f)),
@@ -329,7 +331,7 @@ fun DashboardTab(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Mục tiêu Gem #1: ${target.title}",
+                                text = "Mục tiêu #1: ${target.title}",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = ClashEmerald,
@@ -361,6 +363,7 @@ fun DashboardTab(
             SingleChoiceChipRow(
                 options = listOf(
                     BotRunMode.HOME_ONLY to "Nhà Chính",
+                    BotRunMode.QUEST_HUNTER to "Cày Nhiệm vụ",
                     BotRunMode.BUILDER_BASE_ONLY to "Nhà Thợ Xây",
                     BotRunMode.ALTERNATE_BOTH to "Cả 2 làng",
                 ),

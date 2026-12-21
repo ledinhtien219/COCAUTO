@@ -69,6 +69,7 @@ data class CalibrationProfile(
     val homeElixirRoi: NormRect = NormRect(0.765f, 0.098f, 0.935f, 0.155f),
     val homeDarkElixirRoi: NormRect = NormRect(0.800f, 0.172f, 0.935f, 0.225f),
     val lootCartPoint: NormPoint = NormPoint(0.180f, 0.250f),
+    val clanCastlePoint: NormPoint = NormPoint(0.490f, 0.480f),
     val boatToBuilderBase: NormPoint = NormPoint(0.240f, 0.820f),
     val labShortcutPoint: NormPoint = NormPoint(0.935f, 0.765f),
     val labMenuRoi: NormRect = NormRect(0.180f, 0.220f, 0.820f, 0.780f),

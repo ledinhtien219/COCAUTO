@@ -36,6 +36,7 @@ class BuilderBaseFarmEngine {
         ctx: BotExecutionContext,
         travelFromHome: Boolean,
         overrideRounds: Int? = null,
+        forceFullDestruction: Boolean = false,
     ) {
         val cfg = ctx.config.builderBase
         if (travelFromHome) {
@@ -53,7 +54,7 @@ class BuilderBaseFarmEngine {
         for (round in 1..rounds) {
             ctx.ensureRunning()
             BotStateStore.setAction("Nhà Thợ Xây: trận $round/$rounds", GameScreenState.BUILDER_BASE)
-            executeSingleBuilderAttack(ctx)
+            executeSingleBuilderAttack(ctx, forceFullDestruction = forceFullDestruction)
             ctx.sleep(1_400L)
         }
 
@@ -85,7 +86,10 @@ class BuilderBaseFarmEngine {
         ctx.sleep(300L)
     }
 
-    private suspend fun executeSingleBuilderAttack(ctx: BotExecutionContext) {
+    private suspend fun executeSingleBuilderAttack(
+        ctx: BotExecutionContext,
+        forceFullDestruction: Boolean = false,
+    ) {
         val cfg = ctx.config.builderBase
         val cal = ctx.calibration
 
@@ -127,7 +131,8 @@ class BuilderBaseFarmEngine {
         }
 
         val battleStartMs = System.currentTimeMillis()
-        val limitMs = if (cfg.fastSurrenderMode) {
+        val useFastSurrender = cfg.fastSurrenderMode && !forceFullDestruction
+        val limitMs = if (useFastSurrender) {
             cfg.fastSurrenderDelaySec.coerceIn(5, 45) * 1_000L
         } else {
             cfg.maxBattleDurationSec.coerceIn(20, 150) * 1_000L

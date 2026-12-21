@@ -7,6 +7,7 @@ enum class BotRunMode {
     HOME_ONLY,
     BUILDER_BASE_ONLY,
     ALTERNATE_BOTH,
+    QUEST_HUNTER,
 }
 
 @Serializable
@@ -201,13 +202,43 @@ enum class GemQuestSource(val label: String) {
 }
 
 @Serializable
-enum class GemQuestActionType(val label: String) {
-    HOME_BATTLE("Đánh Làng Chính"),
-    BUILDER_BATTLE("Đánh Thợ xây"),
-    CLEAR_OBSTACLES("Dọn cây / đá"),
-    COLLECT_RESOURCES("Thu tài nguyên"),
-    UPGRADE_BUILDING("Nâng công trình"),
-    MANUAL_ONLY("Hội / Thủ công"),
+enum class GemQuestActionType(
+    val label: String,
+    val strategyHint: String,
+) {
+    HOME_BATTLE("Đánh Làng Chính", "Đánh hết trận Làng Chính lấy sao, cúp & phá công trình"),
+    HOME_LOOT_GOLD("Cướp Vàng", "Ưu tiên tìm nhà nhiều Vàng để cướp nhanh"),
+    HOME_LOOT_ELIXIR("Cướp Tiên dược", "Ưu tiên tìm nhà nhiều Tiên dược để cướp nhanh"),
+    HOME_LOOT_DARK_ELIXIR("Cướp Hắc Tiên dược", "Ưu tiên tìm nhà có Hắc Tiên dược (DE) để đánh"),
+    CLEAR_OBSTACLES("Dọn cây / đá", "Tự dọn cây thường, bụi, nấm, đá (bảo vệ vật phẩm sự kiện)"),
+    COLLECT_TREASURY("Thu Ngân khố", "Thu vàng Ngân khố Hội Thành + đánh lấy Phần thưởng Sao"),
+    SEASON_POINTS("Thử thách Mùa", "Tự chạy các nhiệm vụ Mùa giải & nhận thưởng miễn phí"),
+    COLLECT_RESOURCES("Thu mỏ tài nguyên", "Thu hoạch Mỏ Vàng, Máy hút Dầu & Giàn khoan DE"),
+    BUILDER_BATTLE("Đánh Thợ xây", "Tự sang Căn cứ Thợ xây đánh hoàn thành mốc"),
+    UPGRADE_BUILDING("Nâng công trình", "Farm tài nguyên & tự nâng công trình khi có Thợ rảnh"),
+    MANUAL_ONLY("Hội / Thủ công", "Yêu cầu Hội chiến / Viện trợ / Phòng thủ — Bot không tự làm"),
+    ;
+
+    val isHomeBattleFamily: Boolean
+        get() = this == HOME_BATTLE ||
+            this == HOME_LOOT_GOLD ||
+            this == HOME_LOOT_ELIXIR ||
+            this == HOME_LOOT_DARK_ELIXIR
+
+    companion object {
+        val ALL_AUTO_ACTIONABLE: Set<GemQuestActionType> = setOf(
+            HOME_BATTLE,
+            HOME_LOOT_GOLD,
+            HOME_LOOT_ELIXIR,
+            HOME_LOOT_DARK_ELIXIR,
+            CLEAR_OBSTACLES,
+            COLLECT_TREASURY,
+            SEASON_POINTS,
+            COLLECT_RESOURCES,
+            BUILDER_BATTLE,
+            UPGRADE_BUILDING,
+        )
+    }
 }
 
 @Serializable
@@ -236,6 +267,10 @@ data class GemQuestItem(
 @Serializable
 data class QuestGemConfig(
     val enabled: Boolean = true,
+    val sequentialMode: Boolean = true,
+    val pinnedQuestId: String = "",
+    val customQuestOrder: List<String> = emptyList(),
+    val recheckEveryActions: Int = 3,
     val autoClaimAchievements: Boolean = true,
     val autoClaimSeasonRewards: Boolean = true,
     val autoConvertFullRewardsToGems: Boolean = true,
@@ -244,16 +279,14 @@ data class QuestGemConfig(
     val scanBuilderAchievements: Boolean = true,
     val scanSeasonChallengesTab: Boolean = true,
     val questPriorityMode: QuestPriorityMode = QuestPriorityMode.CLOSEST_TO_COMPLETION,
-    val enabledActionTypes: Set<GemQuestActionType> = setOf(
-        GemQuestActionType.HOME_BATTLE,
-        GemQuestActionType.BUILDER_BATTLE,
-        GemQuestActionType.CLEAR_OBSTACLES,
-        GemQuestActionType.COLLECT_RESOURCES,
-    ),
+    val enabledActionTypes: Set<GemQuestActionType> = GemQuestActionType.ALL_AUTO_ACTIONABLE,
     val disabledQuestIds: Set<String> = emptySet(),
     val autoClearObstacles: Boolean = true,
+    val autoClearBuilderBaseObstacles: Boolean = true,
     val maxObstacleClearCost: Long = 10_000L,
-    val maxObstaclesPerCycle: Int = 2,
+    val maxObstaclesPerCycle: Int = 3,
+    val darkElixirQuestMinLoot: Long = 500L,
+    val goldElixirQuestMinLoot: Long = 150_000L,
     val autoSwitchVillageForQuests: Boolean = true,
     val boostNearCompleteHomeQuests: Boolean = true,
     val nearCompleteThresholdPercent: Int = 75,

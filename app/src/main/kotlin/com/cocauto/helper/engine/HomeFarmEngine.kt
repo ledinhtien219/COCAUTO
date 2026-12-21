@@ -25,12 +25,15 @@ class HomeFarmEngine {
     private var zoomedHomeThisSession = false
     private var collectCycleCounter = 0
 
-    suspend fun collectHomeResources(ctx: BotExecutionContext) {
+    suspend fun collectHomeResources(
+        ctx: BotExecutionContext,
+        forceCollect: Boolean = false,
+    ) {
         val cfg = ctx.config.homeFarm
-        if (!cfg.autoCollectResources && !cfg.collectLootCart) return
+        if (!forceCollect && !cfg.autoCollectResources && !cfg.collectLootCart) return
 
         // Harvest on 1st cycle and every 3rd cycle thereafter (mines don't refill in 60s -> saves ~5s/battle!)
-        val shouldCollectThisCycle = (collectCycleCounter % 3 == 0)
+        val shouldCollectThisCycle = forceCollect || (collectCycleCounter % 3 == 0)
         collectCycleCounter++
         if (!shouldCollectThisCycle) return
 
@@ -63,9 +66,14 @@ class HomeFarmEngine {
         }
     }
 
-    suspend fun runAttackCycle(ctx: BotExecutionContext, alreadyInAttackMenu: Boolean = false) {
+    suspend fun runAttackCycle(
+        ctx: BotExecutionContext,
+        alreadyInAttackMenu: Boolean = false,
+        questTargetOverride: com.cocauto.helper.model.GemQuestItem? = null,
+        isQuestHunterMode: Boolean = false,
+    ) {
         val cfg = ctx.config.homeFarm
-        if (!cfg.autoAttack) return
+        if (!cfg.autoAttack && !isQuestHunterMode) return
 
         if (!alreadyInAttackMenu) {
             BotStateStore.setAction("Mở menu Chiến đấu", GameScreenState.HOME_VILLAGE)
@@ -182,19 +190,30 @@ class HomeFarmEngine {
             }
         }
 
-        handleCurrentScoutAndAttack(ctx)
+        handleCurrentScoutAndAttack(ctx, questTargetOverride = questTargetOverride, isQuestHunterMode = isQuestHunterMode)
     }
 
     /**
      * Evaluates enemy base(s) starting from Battle Scout / Clouds, deploys available troops once
      * a base matches loot thresholds, and monitors battle completion until Return Home.
      */
-    suspend fun handleCurrentScoutAndAttack(ctx: BotExecutionContext) {
+    suspend fun handleCurrentScoutAndAttack(
+        ctx: BotExecutionContext,
+        questTargetOverride: com.cocauto.helper.model.GemQuestItem? = null,
+        isQuestHunterMode: Boolean = false,
+    ) {
         val cfg = ctx.config.homeFarm
-        val matchedLoot = searchForTargetBase(ctx) ?: return
+        val activeQuest = questTargetOverride ?: BotStateStore.runtime.value.activeQuestTarget
+        val (effectiveCfg, questFilterBanner) = GemQuestPlanner.buildTailoredHomeFarmConfig(
+            base = cfg,
+            questConfig = ctx.config.questGem,
+            activeTarget = activeQuest,
+            isQuestHunterMode = isQuestHunterMode,
+        )
+        val matchedLoot = searchForTargetBase(ctx, effectiveCfg, questFilterBanner) ?: return
 
         BotStateStore.setAction("Đang đánh nhà mục tiêu!", GameScreenState.BATTLE_ACTIVE)
-        val attackReason = if (cfg.attackWhenArmyReady) {
+        val attackReason = if (effectiveCfg.attackWhenArmyReady) {
             "Đủ quân — chiến ngay! (Vàng ${formatK(matchedLoot.gold)} | Dầu ${formatK(matchedLoot.elixir)} | DE ${matchedLoot.darkElixir})"
         } else {
             "Tìm thấy nhà đạt chuẩn: Vàng ${formatK(matchedLoot.gold)} | Dầu ${formatK(matchedLoot.elixir)} | DE ${matchedLoot.darkElixir} — tự đánh!"
@@ -202,38 +221,21 @@ class HomeFarmEngine {
         BotStateStore.log(attackReason, LogLevel.SUCCESS)
         DeployStrategyEngine.executeHomeAttack(ctx)
 
-        monitorAndFinishBattle(ctx, matchedLoot)
+        monitorAndFinishBattle(ctx, matchedLoot, effectiveCfg)
 
-        if (cfg.postBattleCooldownSec > 0) {
-            ctx.sleep(cfg.postBattleCooldownSec * 1_000L)
+        if (effectiveCfg.postBattleCooldownSec > 0) {
+            ctx.sleep(effectiveCfg.postBattleCooldownSec * 1_000L)
         }
     }
 
-    private suspend fun searchForTargetBase(ctx: BotExecutionContext): LootReading? {
-        val cfg = ctx.config.homeFarm
-        val activeQuest = BotStateStore.runtime.value.activeQuestTarget
-        val questBoost = GemQuestPlanner.shouldBoostHomeAttack(activeQuest, ctx.config.questGem)
-        val effectiveCfg = if (questBoost) {
-            cfg.copy(
-                minGold = (cfg.minGold / 2L).coerceAtLeast(0L),
-                minElixir = (cfg.minElixir / 2L).coerceAtLeast(0L),
-                minDarkElixir = (cfg.minDarkElixir / 2L).coerceAtLeast(0L),
-                minCombinedGoldElixir = (cfg.minCombinedGoldElixir / 2L).coerceAtLeast(0L),
-                attackWhenMaxNextReached = true,
-            )
-        } else {
-            cfg
-        }
-        val maxNexts = if (questBoost) {
-            cfg.maxNextCount.coerceIn(1, 8)
-        } else {
-            cfg.maxNextCount.coerceIn(1, 200)
-        }
-        if (questBoost && activeQuest != null) {
-            BotStateStore.log(
-                "🎯 Tăng tốc tìm nhà hoàn thành nhiệm vụ Gem '${activeQuest.title}' (${activeQuest.currentProgress}/${activeQuest.targetProgress}, +${activeQuest.gemReward} Gem)!",
-                LogLevel.INFO,
-            )
+    private suspend fun searchForTargetBase(
+        ctx: BotExecutionContext,
+        effectiveCfg: com.cocauto.helper.model.HomeFarmConfig,
+        questFilterBanner: String?,
+    ): LootReading? {
+        val maxNexts = effectiveCfg.maxNextCount.coerceIn(1, 200)
+        if (!questFilterBanner.isNullOrBlank()) {
+            BotStateStore.log("🎯 $questFilterBanner", LogLevel.INFO)
         }
 
         for (attempt in 1..maxNexts) {
@@ -262,7 +264,7 @@ class HomeFarmEngine {
 
             // FAST MODE ("Đủ quân là chiến ngay"): skip all loot/storage/Next conditions and attack Base #1 immediately!
             // Still read enemy Gold/Elixir/DE in parallel on the SAME frame so Session Stats are always accurate!
-            if (cfg.attackWhenArmyReady) {
+            if (effectiveCfg.attackWhenArmyReady) {
                 val fastPair = ctx.withFrame { frame ->
                     coroutineScope {
                         val cardsDef = async { AutoTroopBarDetector.detectAvailableCards(frame, latestCal, ctx.ocrEngine) }
@@ -376,8 +378,11 @@ class HomeFarmEngine {
         return null
     }
 
-    private suspend fun monitorAndFinishBattle(ctx: BotExecutionContext, targetLoot: LootReading) {
-        val cfg = ctx.config.homeFarm
+    private suspend fun monitorAndFinishBattle(
+        ctx: BotExecutionContext,
+        targetLoot: LootReading,
+        cfg: com.cocauto.helper.model.HomeFarmConfig = ctx.config.homeFarm,
+    ) {
         val cal = ctx.calibration
         val startMs = System.currentTimeMillis()
         val maxDurationMs = cfg.maxBattleDurationSec.coerceIn(20, 210) * 1_000L

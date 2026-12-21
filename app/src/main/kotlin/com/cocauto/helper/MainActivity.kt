@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Diamond
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -73,6 +74,7 @@ import com.cocauto.helper.ui.screens.CalibrationAndLogsTab
 import com.cocauto.helper.ui.screens.DashboardTab
 import com.cocauto.helper.ui.screens.FarmTab
 import com.cocauto.helper.ui.screens.PermissionSummary
+import com.cocauto.helper.ui.screens.QuestsTab
 import com.cocauto.helper.ui.screens.UpgradeTab
 import com.cocauto.helper.ui.theme.ClashCrimson
 import com.cocauto.helper.ui.theme.ClashEmerald
@@ -315,18 +317,24 @@ class MainActivity : ComponentActivity() {
                     NavigationBarItem(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
-                        icon = { Icon(Icons.Default.SportsEsports, contentDescription = null) },
-                        label = { Text("Farm") },
+                        icon = { Icon(Icons.Default.Diamond, contentDescription = null) },
+                        label = { Text("Nhiệm vụ") },
                     )
                     NavigationBarItem(
                         selected = selectedTab == 2,
                         onClick = { selectedTab = 2 },
-                        icon = { Icon(Icons.Default.Build, contentDescription = null) },
-                        label = { Text("Nâng cấp") },
+                        icon = { Icon(Icons.Default.SportsEsports, contentDescription = null) },
+                        label = { Text("Farm") },
                     )
                     NavigationBarItem(
                         selected = selectedTab == 3,
                         onClick = { selectedTab = 3 },
+                        icon = { Icon(Icons.Default.Build, contentDescription = null) },
+                        label = { Text("Nâng cấp") },
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 4,
+                        onClick = { selectedTab = 4 },
                         icon = { Icon(Icons.Default.Settings, contentDescription = null) },
                         label = { Text("Hệ thống") },
                     )
@@ -380,12 +388,32 @@ class MainActivity : ComponentActivity() {
                         onDownloadUpdate = { release -> handleDownloadAndInstall(release) },
                         onInstallUpdate = { file -> handleInstallApk(file) },
                         onResetStats = { viewModel.resetSessionStats() },
+                        onOpenQuestsTab = { selectedTab = 1 },
                     )
 
-                    1 -> FarmTab(
+                    1 -> QuestsTab(
                         config = config,
                         runtime = runtime,
                         onUpdateConfig = { viewModel.updateConfig(it) },
+                        onStartQuestHunterMode = {
+                            val isAlreadyRunningQuest = (runtime.status == BotRunStatus.RUNNING || runtime.status == BotRunStatus.WAITING_GAME) &&
+                                config.runMode == com.cocauto.helper.model.BotRunMode.QUEST_HUNTER
+                            if (isAlreadyRunningQuest) {
+                                handleStartOrToggle(permSummary)
+                            } else {
+                                viewModel.updateConfig {
+                                    it.copy(
+                                        runMode = com.cocauto.helper.model.BotRunMode.QUEST_HUNTER,
+                                        questGem = it.questGem.copy(enabled = true, autoDetectQuests = true, sequentialMode = true),
+                                    )
+                                }
+                                if (runtime.status == BotRunStatus.STOPPED || runtime.status == BotRunStatus.PAUSED) {
+                                    handleStartOrToggle(permSummary)
+                                } else {
+                                    Toast.makeText(this@MainActivity, "Đã chuyển sang chế độ Cày Nhiệm vụ từng mục 1!", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
                         onScanGemQuestsNow = {
                             BotForegroundService.runGemQuestScanNow(this@MainActivity) { summary ->
                                 runOnUiThread {
@@ -393,17 +421,29 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         },
+                        onPinQuest = { questId -> viewModel.pinQuest(questId) },
+                        onMoveQuestUp = { questId -> viewModel.moveQuestInQueue(questId, moveUp = true) },
+                        onMoveQuestDown = { questId -> viewModel.moveQuestInQueue(questId, moveUp = false) },
+                        onResetQuestOrder = { viewModel.resetCustomQuestOrder() },
                         onToggleQuestEnabled = { questId -> viewModel.toggleQuestEnabled(questId) },
+                        onClearQuestCooldown = { questId -> viewModel.clearQuestCooldown(questId) },
                         onClearDetectedQuests = { viewModel.clearDetectedQuests() },
                     )
 
-                    2 -> UpgradeTab(
+                    2 -> FarmTab(
+                        config = config,
+                        runtime = runtime,
+                        onUpdateConfig = { viewModel.updateConfig(it) },
+                        onOpenQuestsTab = { selectedTab = 1 },
+                    )
+
+                    3 -> UpgradeTab(
                         config = config,
                         builderStatus = runtime.stats.lastBuilderStatus,
                         onUpdateConfig = { viewModel.updateConfig(it) },
                     )
 
-                    3 -> CalibrationAndLogsTab(
+                    4 -> CalibrationAndLogsTab(
                         runtime = runtime,
                         config = config,
                         calibration = calibration,

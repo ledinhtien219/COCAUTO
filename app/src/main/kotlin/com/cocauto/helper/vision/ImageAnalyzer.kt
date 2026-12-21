@@ -396,16 +396,21 @@ object ImageAnalyzer {
      * (trees, bushes, fallen trunks, mushrooms, small stones) contrasting against flat grass.
      * Always excludes HUD edges and dense outer forest trees outside the village border.
      */
-    fun findClearableObstaclePoints(frame: Bitmap, maxPoints: Int = 6): List<NormPoint> {
+    fun findClearableObstaclePoints(
+        frame: Bitmap,
+        maxPoints: Int = 10,
+        allowInnerBand: Boolean = false,
+    ): List<NormPoint> {
         if (frame.isRecycled || frame.width < 200 || frame.height < 120) return emptyList()
 
         val hsv = FloatArray(3)
-        val scanLeft = (frame.width * 0.16f).toInt()
-        val scanRight = (frame.width * 0.84f).toInt()
-        val scanTop = (frame.height * 0.10f).toInt()
-        val scanBottom = (frame.height * 0.78f).toInt()
-        val step = (frame.width / 100).coerceIn(10, 24)
+        val scanLeft = (frame.width * 0.14f).toInt()
+        val scanRight = (frame.width * 0.86f).toInt()
+        val scanTop = (frame.height * 0.08f).toInt()
+        val scanBottom = (frame.height * 0.80f).toInt()
+        val step = (frame.width / 110).coerceIn(10, 22)
 
+        val minDiamond = if (allowInnerBand) 0.36f else 0.50f
         val candidates = mutableListOf<NormPoint>()
         var y = scanTop
         while (y < scanBottom) {
@@ -414,8 +419,8 @@ object ImageAnalyzer {
             while (x < scanRight) {
                 val nx = x.toFloat() / frame.width
                 // Focus strictly on the outer diamond grass band around the village (where obstacles spawn!)
-                val diamondDist = abs(nx - 0.50f) / 0.34f + abs(ny - 0.45f) / 0.38f
-                val inOuterGrassBand = diamondDist in 0.52f..1.05f
+                val diamondDist = abs(nx - 0.50f) / 0.35f + abs(ny - 0.45f) / 0.39f
+                val inOuterGrassBand = diamondDist in minDiamond..1.08f
                 val inHudCorner = (nx < 0.24f && ny < 0.24f) ||
                     (nx > 0.72f && ny < 0.26f) ||
                     (nx < 0.22f && ny > 0.70f) ||
@@ -425,10 +430,11 @@ object ImageAnalyzer {
                     val h = hsv[0]
                     val s = hsv[1]
                     val v = hsv[2]
-                    // Warm wooden trunks / red-brown mushrooms OR dense dark pine/bush foliage sitting on lighter grass
+                    // Warm wooden trunks / red-brown mushrooms, dense dark pine/bush foliage, or smooth gray stones on grass
                     val isTrunkOrMushroom = (h in 12f..42f && s in 0.32f..0.85f && v in 0.22f..0.72f)
-                    val isDarkFoliage = (h in 78f..135f && s in 0.42f..0.86f && v in 0.16f..0.42f)
-                    if ((isTrunkOrMushroom || isDarkFoliage) && isSurroundedByVillageGrass(frame, x, y, step * 2)) {
+                    val isDarkFoliage = (h in 78f..138f && s in 0.42f..0.88f && v in 0.14f..0.44f)
+                    val isSmallStone = (s in 0.04f..0.24f && v in 0.40f..0.68f)
+                    if ((isTrunkOrMushroom || isDarkFoliage || isSmallStone) && isSurroundedByVillageGrass(frame, x, y, step * 2)) {
                         candidates.add(NormPoint(nx, ny))
                     }
                 }
@@ -440,7 +446,7 @@ object ImageAnalyzer {
         val clustered = mutableListOf<NormPoint>()
         for (hit in candidates) {
             val nearExisting = clustered.any { existing ->
-                hypot((existing.x - hit.x).toDouble(), (existing.y - hit.y).toDouble()) < 0.065
+                hypot((existing.x - hit.x).toDouble(), (existing.y - hit.y).toDouble()) < 0.058
             }
             if (!nearExisting) {
                 clustered.add(hit)

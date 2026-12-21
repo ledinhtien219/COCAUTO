@@ -86,6 +86,24 @@ class ConfigStorage(context: Context) {
                     )
                     changed = true
                 }
+                // One-time migration to v2.9.0: enable new specialized Quest Action Types (DE/Gold/Elixir/Treasury/Season/Upgrade)
+                if (!raw.contains("\"sequentialMode\"")) {
+                    val upgradedTypes = loaded.questGem.enabledActionTypes + setOf(
+                        com.cocauto.helper.model.GemQuestActionType.HOME_LOOT_GOLD,
+                        com.cocauto.helper.model.GemQuestActionType.HOME_LOOT_ELIXIR,
+                        com.cocauto.helper.model.GemQuestActionType.HOME_LOOT_DARK_ELIXIR,
+                        com.cocauto.helper.model.GemQuestActionType.COLLECT_TREASURY,
+                        com.cocauto.helper.model.GemQuestActionType.SEASON_POINTS,
+                        com.cocauto.helper.model.GemQuestActionType.UPGRADE_BUILDING,
+                    )
+                    loaded = loaded.copy(
+                        questGem = loaded.questGem.copy(
+                            sequentialMode = true,
+                            enabledActionTypes = upgradedTypes,
+                        ),
+                    )
+                    changed = true
+                }
                 if (changed) saveConfig(loaded)
                 loaded
             } else {

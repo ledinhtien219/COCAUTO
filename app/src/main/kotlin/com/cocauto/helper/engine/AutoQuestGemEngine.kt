@@ -1,9 +1,11 @@
 package com.cocauto.helper.engine
 
+import com.cocauto.helper.data.ConfigStorage
 import com.cocauto.helper.model.BotStateStore
 import com.cocauto.helper.model.BuilderStatus
 import com.cocauto.helper.model.CurrencyType
 import com.cocauto.helper.model.GameScreenState
+import com.cocauto.helper.model.GemQuestActionType
 import com.cocauto.helper.model.GemQuestItem
 import com.cocauto.helper.model.GemQuestSource
 import com.cocauto.helper.model.LogLevel
@@ -14,26 +16,302 @@ import com.cocauto.helper.vision.ImageAnalyzer
 import com.cocauto.helper.vision.ResourceParser
 
 /**
- * Smart FREE Gem & Quest Automation Engine:
- * 1. Gem Quest Radar: scans Profile -> Thành tích (Home Village + Builder Base) AND Season Challenges
- *    via ML Kit OCR to extract uncompleted quests (title, progress e.g. 73/75, +Gem reward, category),
- *    ranks them by the user's chosen priority (default: Closest-to-Completion %), and publishes the
- *    live list + #1 target to [BotStateStore] for UI customization & cross-village execution.
- * 2. Instant Reward Claiming: taps every verified FREE green "Nhận thưởng" / "Claim" button
- *    (strictly rejecting Gold Pass / paid offers) and optionally converts overflow items to Gems.
- * 3. Safe Obstacle & Gem Box Clearing: clears Gem Box (+25 Gems) and respawnable regular trees/bushes/
- *    trunks/mushrooms/stones (advancing "Người dọn vườn / Nice and Tidy" + random 0..6 Gems) when
- *    Builders are free — strictly protecting limited seasonal/event obstacles & never spending Gems!
+ * Complete Sequential FREE Gem & Achievement Automation Engine ("Hoàn thành từng mục 1"):
+ * 1. Full-scroll Achievement & Season Challenge Radar: scans ENTIRE Làng Chính (up to 20 pages),
+ *    Căn cứ Thợ xây (up to 10 pages), and Thử thách Mùa tabs via wide non-clipping ROIs.
+ * 2. Instant FREE Reward Claiming: taps every verified green "Nhận thưởng" / "Claim" button
+ *    (strictly rejecting Gold Pass / paid rows) & converts overflow items to Gems if enabled.
+ * 3. Tailored Per-Quest Playbooks:
+ *    - CLEAR_OBSTACLES ("Gọn gàng và Sạch sẽ"): clears Gem Box + regular trees/bushes/rocks across
+ *      Home Village & optionally Builder Base, strictly protecting seasonal/event obstacles.
+ *    - COLLECT_TREASURY ("Thủ quỹ"): opens Clan Castle -> Ngân khố -> Thu thập + farms Star Bonus.
+ *    - HOME_LOOT_DARK_ELIXIR / GOLD / ELIXIR ("Anh hùng Trộm cướp", "Cướp vàng", ...): tunes enemy
+ *      search filter directly to the required resource.
+ *    - HOME_BATTLE / BUILDER_BATTLE / SEASON_POINTS / UPGRADE_BUILDING: executes targeted cycles,
+ *      verifies live progress delta every N actions, claims completion, and advances to the next item!
  */
 class AutoQuestGemEngine {
     private var lastFullCheckAtMs: Long = 0L
 
-    private val profileBadgeArea = NormRect(0.03f, 0.02f, 0.16f, 0.18f)
-    private val seasonBadgeArea = NormRect(0.14f, 0.83f, 0.23f, 0.98f)
-    private val modalContentRoi = NormRect(0.08f, 0.14f, 0.92f, 0.92f)
-    private val modalTopTabsRoi = NormRect(0.10f, 0.04f, 0.88f, 0.22f)
-    private val bottomObjectStripRoi = NormRect(0.18f, 0.68f, 0.84f, 0.96f)
+    private val profileBadgeArea = NormRect(0.02f, 0.02f, 0.16f, 0.18f)
+    private val seasonBadgeArea = NormRect(0.13f, 0.82f, 0.24f, 0.98f)
+    // Wide non-clipping ROIs covering 16:9 through 21:9 aspect ratios (including bottom card & right progress bar!)
+    private val modalContentRoi = NormRect(0.02f, 0.18f, 0.985f, 0.985f)
+    private val modalTopTabsRoi = NormRect(0.02f, 0.02f, 0.96f, 0.23f)
+    private val bottomObjectStripRoi = NormRect(0.14f, 0.66f, 0.86f, 0.97f)
+    private val villageCenterLabelRoi = NormRect(0.22f, 0.20f, 0.78f, 0.74f)
 
+    /**
+     * Dedicated "Cày Nhiệm vụ — Hoàn thành từng mục 1" cycle invoked by [BotOrchestrator] when
+     * runMode == QUEST_HUNTER. Locks onto Goal #1 in the user's queue, executes the tailored
+     * strategy, verifies live progress every N actions, claims Gems, and moves cleanly to Goal #2!
+     */
+    suspend fun executeQuestHunterStep(
+        ctx: BotExecutionContext,
+        homeFarmEngine: HomeFarmEngine,
+        upgradeEngine: AutoUpgradeEngine,
+        builderBaseEngine: BuilderBaseFarmEngine,
+    ) {
+        val cfg = ctx.config.questGem
+        if (!cfg.enabled) {
+            BotStateStore.log("Tính năng Nhiệm vụ Gem đang tắt — bật lại trong tab Nhiệm vụ để cày!", LogLevel.WARN)
+            ctx.sleep(3_000L)
+            return
+        }
+
+        // Step 1: Ensure we have a scanned list of achievements/quests first
+        if (BotStateStore.runtime.value.detectedQuests.isEmpty()) {
+            BotStateStore.log("🎯 Chế độ Cày Nhiệm vụ: quét toàn bộ Thành tích để lập hàng đợi từng mục...", LogLevel.INFO)
+            scanQuestsNow(ctx)
+        }
+
+        // Step 2: Claim any already-claimable 100% reward immediately before grinding the next one!
+        val curRuntime = BotStateStore.runtime.value
+        val claimable = curRuntime.detectedQuests.firstOrNull { it.claimableNow }
+        if (claimable != null) {
+            BotStateStore.log("🎁 Phát hiện '${claimable.title}' đã đủ điều kiện — vào bấm Nhận thưởng ngay!", LogLevel.SUCCESS)
+            recheckFocusedQuest(ctx, claimable)
+            return
+        }
+
+        // Step 3: Pick #1 ready target from the sequential queue (respecting pin, custom order, cooldowns)
+        val nowMs = System.currentTimeMillis()
+        val target = GemQuestPlanner.pickActiveTarget(
+            quests = BotStateStore.runtime.value.detectedQuests,
+            config = cfg,
+            cooldownUntilMs = BotStateStore.runtime.value.questCooldownUntilMs,
+            nowMs = nowMs,
+        )
+        BotStateStore.updateRuntime { it.copy(activeQuestTarget = target) }
+
+        if (target == null) {
+            val anyCooling = BotStateStore.runtime.value.detectedQuests.any {
+                GemQuestPlanner.isQuestEnabledForAuto(it, cfg) &&
+                    GemQuestPlanner.isQuestOnCooldown(it.id, BotStateStore.runtime.value.questCooldownUntilMs, nowMs)
+            }
+            if (anyCooling) {
+                BotStateStore.log("⏳ Các mục tự cày hiện đang tạm chờ (cây mọc / Thợ bận) — chạy 1 trận farm Làng Chính trong lúc chờ!", LogLevel.INFO)
+                homeFarmEngine.collectHomeResources(ctx)
+                val snap = upgradeEngine.readFullHomeSnapshot(ctx)
+                upgradeEngine.runUpgradeCycle(ctx, preSnapshot = snap)
+                homeFarmEngine.runAttackCycle(ctx)
+                return
+            }
+            BotStateStore.log("Chưa có mục tự cày nào bật trong hàng đợi — quét lại Thành tích...", LogLevel.WARN)
+            scanQuestsNow(ctx)
+            ctx.sleep(3_000L)
+            return
+        }
+
+        val gemTag = if (target.gemReward > 0) " (+${target.gemReward} Gem)" else ""
+        BotStateStore.setAction(
+            "🎯 Mục #1: ${target.title} (${formatCompact(target.currentProgress)}/${formatCompact(target.targetProgress)})$gemTag",
+            GameScreenState.HOME_VILLAGE,
+        )
+
+        var performedProgressAction = false
+
+        when (target.actionType) {
+            GemQuestActionType.CLEAR_OBSTACLES -> {
+                val snap = upgradeEngine.readFullHomeSnapshot(ctx)
+                val builders = snap?.builders ?: BuilderStatus()
+                if (builders.isValid && builders.freeBuilders < 1) {
+                    BotStateStore.setQuestCooldown(
+                        questId = target.id,
+                        durationMs = 10 * 60_000L,
+                        reason = "Chưa có Thợ rảnh để dọn cây/đá",
+                    )
+                    BotStateStore.log(
+                        "⏳ '${target.title}' cần Thợ rảnh (${builders.freeBuilders}/${builders.totalBuilders}) — tạm chuyển sang mục kế tiếp!",
+                        LogLevel.INFO,
+                    )
+                    refreshActiveTargetInStore(cfg)
+                    return
+                }
+
+                val cleared = executeObstacleClearStep(
+                    ctx = ctx,
+                    freeBuilders = if (builders.isValid) builders.freeBuilders else 1,
+                    builderBaseEngine = builderBaseEngine,
+                )
+                if (cleared > 0) {
+                    performedProgressAction = true
+                    BotStateStore.recordQuestActionTick()
+                    // Regular obstacles take 10–30s to clear -> wait briefly so builder finishes cleanly
+                    BotStateStore.setAction("Chờ Thợ dọn xong $cleared chướng ngại vật (14s)...", GameScreenState.HOME_VILLAGE)
+                    ctx.sleep(14_000L)
+                } else {
+                    BotStateStore.setQuestCooldown(
+                        questId = target.id,
+                        durationMs = 25 * 60_000L,
+                        reason = "Hết cây/đá thường trên bản đồ (chờ mọc)",
+                    )
+                    BotStateStore.log(
+                        "⏳ Đã quét sạch cây/đá thường cho '${target.title}' — tạm chuyển sang mục #2 và tự quay lại khi mọc thêm!",
+                        LogLevel.INFO,
+                    )
+                    refreshActiveTargetInStore(cfg)
+                    return
+                }
+            }
+
+            GemQuestActionType.COLLECT_TREASURY -> {
+                val collected = tryCollectClanCastleTreasury(ctx)
+                if (collected) {
+                    BotStateStore.recordQuestActionTick()
+                    recheckFocusedQuest(ctx, target)
+                    return
+                }
+                // No treasury loot ready right now -> win Home Village battles to unlock Star Bonus -> refills Treasury!
+                BotStateStore.log(
+                    "🎯 '${target.title}': đánh Làng Chính kiếm Phần thưởng Sao đổ vào Ngân khố Hội Thành!",
+                    LogLevel.INFO,
+                )
+                homeFarmEngine.collectHomeResources(ctx)
+                val snap = upgradeEngine.readFullHomeSnapshot(ctx)
+                upgradeEngine.runUpgradeCycle(ctx, preSnapshot = snap)
+                homeFarmEngine.runAttackCycle(ctx, questTargetOverride = target, isQuestHunterMode = true)
+                tryCollectClanCastleTreasury(ctx)
+                performedProgressAction = true
+                BotStateStore.recordQuestActionTick()
+            }
+
+            GemQuestActionType.HOME_LOOT_DARK_ELIXIR,
+            GemQuestActionType.HOME_LOOT_GOLD,
+            GemQuestActionType.HOME_LOOT_ELIXIR,
+            GemQuestActionType.HOME_BATTLE,
+            -> {
+                homeFarmEngine.collectHomeResources(ctx)
+                val snap = upgradeEngine.readFullHomeSnapshot(ctx)
+                val afterUp = upgradeEngine.runUpgradeCycle(ctx, preSnapshot = snap) ?: snap
+                updateLiveStatsFromSnapshot(afterUp)
+                homeFarmEngine.runAttackCycle(ctx, questTargetOverride = target, isQuestHunterMode = true)
+                performedProgressAction = true
+                BotStateStore.recordQuestActionTick()
+            }
+
+            GemQuestActionType.BUILDER_BATTLE -> {
+                val rounds = GemQuestPlanner.recommendedBuilderRounds(target, cfg.recheckEveryActions)
+                val fullDestruction = GemQuestPlanner.needsFullDestructionBuilderAttack(target)
+                BotStateStore.log(
+                    "🎯 Cày '${target.title}' (${target.currentProgress}/${target.targetProgress}): sang Căn cứ Thợ xây đánh $rounds trận" +
+                        if (fullDestruction) " (đánh hết để lấy sao/phá nhà)!" else "!",
+                    LogLevel.SUCCESS,
+                )
+                builderBaseEngine.runBuilderBaseCycle(
+                    ctx = ctx,
+                    travelFromHome = true,
+                    overrideRounds = rounds,
+                    forceFullDestruction = fullDestruction,
+                )
+                // Always recheck immediately right after returning from a Builder Base trip!
+                BotStateStore.recordQuestActionTick(reset = true)
+                recheckFocusedQuest(ctx, target)
+                return
+            }
+
+            GemQuestActionType.SEASON_POINTS -> {
+                // Execute an active actionable Season Challenge sub-quest if we scanned one; otherwise farm full battles!
+                val subQuest = BotStateStore.runtime.value.detectedQuests.firstOrNull { sub ->
+                    sub.source == GemQuestSource.SEASON_CHALLENGE &&
+                        !sub.claimableNow &&
+                        sub.isAutoActionable &&
+                        !GemQuestPlanner.isQuestOnCooldown(sub.id, BotStateStore.runtime.value.questCooldownUntilMs, nowMs)
+                }
+                when (subQuest?.actionType) {
+                    GemQuestActionType.BUILDER_BATTLE -> {
+                        BotStateStore.log("🎯 '${target.title}': chạy thử thách phụ Thợ xây '${subQuest.title}'!", LogLevel.INFO)
+                        builderBaseEngine.runBuilderBaseCycle(
+                            ctx = ctx,
+                            travelFromHome = true,
+                            overrideRounds = 2,
+                            forceFullDestruction = true,
+                        )
+                    }
+
+                    GemQuestActionType.CLEAR_OBSTACLES -> {
+                        val snap = upgradeEngine.readFullHomeSnapshot(ctx)
+                        val free = snap?.builders?.freeBuilders ?: 0
+                        if (free >= 1) {
+                            executeObstacleClearStep(ctx, free, builderBaseEngine)
+                        } else {
+                            homeFarmEngine.runAttackCycle(ctx, questTargetOverride = target, isQuestHunterMode = true)
+                        }
+                    }
+
+                    GemQuestActionType.COLLECT_RESOURCES -> {
+                        homeFarmEngine.collectHomeResources(ctx, forceCollect = true)
+                        homeFarmEngine.runAttackCycle(ctx, questTargetOverride = target, isQuestHunterMode = true)
+                    }
+
+                    else -> {
+                        homeFarmEngine.collectHomeResources(ctx)
+                        val snap = upgradeEngine.readFullHomeSnapshot(ctx)
+                        upgradeEngine.runUpgradeCycle(ctx, preSnapshot = snap)
+                        homeFarmEngine.runAttackCycle(ctx, questTargetOverride = target, isQuestHunterMode = true)
+                    }
+                }
+                performedProgressAction = true
+                BotStateStore.recordQuestActionTick()
+            }
+
+            GemQuestActionType.COLLECT_RESOURCES -> {
+                homeFarmEngine.collectHomeResources(ctx, forceCollect = true)
+                BotStateStore.setQuestCooldown(
+                    questId = target.id,
+                    durationMs = 15 * 60_000L,
+                    reason = "Đã thu hoạch mỏ (chờ mỏ đầy thêm)",
+                )
+                BotStateStore.log("✓ Đã thu hoạch toàn bộ mỏ cho '${target.title}' — chuyển sang mục tiếp theo!", LogLevel.SUCCESS)
+                refreshActiveTargetInStore(cfg)
+                return
+            }
+
+            GemQuestActionType.UPGRADE_BUILDING -> {
+                val snap = upgradeEngine.readFullHomeSnapshot(ctx)
+                val free = snap?.builders?.freeBuilders ?: 0
+                if (snap?.builders?.isValid == true && free < 1) {
+                    BotStateStore.setQuestCooldown(
+                        questId = target.id,
+                        durationMs = 15 * 60_000L,
+                        reason = "Tất cả Thợ xây đang bận nâng cấp",
+                    )
+                    BotStateStore.log("⏳ '${target.title}': chưa có Thợ xây rảnh — tạm chuyển sang mục kế tiếp!", LogLevel.INFO)
+                    refreshActiveTargetInStore(cfg)
+                    return
+                }
+                val beforeUpgrades = BotStateStore.runtime.value.stats.buildingsUpgraded +
+                    BotStateStore.runtime.value.stats.buildingsBuilt
+                upgradeEngine.runUpgradeCycle(ctx, preSnapshot = snap)
+                val afterUpgrades = BotStateStore.runtime.value.stats.buildingsUpgraded +
+                    BotStateStore.runtime.value.stats.buildingsBuilt
+                if (afterUpgrades > beforeUpgrades) {
+                    performedProgressAction = true
+                    BotStateStore.recordQuestActionTick()
+                } else {
+                    // Not enough resources yet -> farm 1 battle to fund the upgrade!
+                    BotStateStore.log("🎯 '${target.title}': farm thêm tài nguyên để nâng công trình!", LogLevel.INFO)
+                    homeFarmEngine.runAttackCycle(ctx, questTargetOverride = target, isQuestHunterMode = true)
+                    performedProgressAction = true
+                    BotStateStore.recordQuestActionTick()
+                }
+            }
+
+            GemQuestActionType.MANUAL_ONLY -> return
+        }
+
+        // Step 4: Periodic live progress verification & instant auto-claim every N actions!
+        val recheckEvery = cfg.recheckEveryActions.coerceIn(1, 10)
+        if (performedProgressAction && BotStateStore.runtime.value.questActionsSinceLastCheck >= recheckEvery) {
+            BotStateStore.recordQuestActionTick(reset = true)
+            recheckFocusedQuest(ctx, target)
+        }
+    }
+
+    /**
+     * Background quest/Gem pass executed inside normal Home Village farming cycles
+     * (HOME_ONLY / ALTERNATE_BOTH).
+     */
     suspend fun runQuestGemCycle(
         ctx: BotExecutionContext,
         builders: BuilderStatus,
@@ -60,7 +338,8 @@ class AutoQuestGemEngine {
                 hasProfileRed to hasSeasonRed
             } ?: (false to false)
         } else {
-            (cfg.autoClaimAchievements || cfg.autoDetectQuests) to (cfg.autoClaimSeasonRewards || (cfg.autoDetectQuests && cfg.scanSeasonChallengesTab))
+            (cfg.autoClaimAchievements || cfg.autoDetectQuests) to
+                (cfg.autoClaimSeasonRewards || (cfg.autoDetectQuests && cfg.scanSeasonChallengesTab))
         }
 
         val shouldCheckProfile = (cfg.autoClaimAchievements || cfg.autoDetectQuests) && (intervalDue || badgeCheck.first)
@@ -103,6 +382,12 @@ class AutoQuestGemEngine {
             publishScannedQuests(freshQuests, scannedSources, ctx)
         }
 
+        // If active target is Treasury ("Thủ quỹ"), opportunistically harvest Clan Castle Treasury too!
+        val curTarget = BotStateStore.runtime.value.activeQuestTarget
+        if (intervalDue && curTarget?.actionType == GemQuestActionType.COLLECT_TREASURY) {
+            tryCollectClanCastleTreasury(ctx)
+        }
+
         var remainingFreeBuilders = builders.freeBuilders
         if (shouldCheckGemBox && remainingFreeBuilders >= 1) {
             if (clearGemBoxIfPresent(ctx)) {
@@ -110,14 +395,13 @@ class AutoQuestGemEngine {
             }
         }
         if (shouldCheckObstacles && remainingFreeBuilders >= 1) {
-            clearRegularObstaclesIfReady(ctx, freeBuilders = remainingFreeBuilders)
+            clearRegularObstaclesIfReady(ctx, freeBuilders = remainingFreeBuilders, allowInnerBand = false)
         }
     }
 
     /**
-     * On-demand quest radar scan triggered from the UI ("🔍 Quét nhiệm vụ ngay").
-     * Scans Home Achievements, Builder Base Achievements (if enabled), and Season Challenges,
-     * updates [BotStateStore.runtime]'s detectedQuests & activeQuestTarget, and returns a concise summary.
+     * On-demand full Quest Radar scan triggered from the UI ("🔍 Quét toàn bộ Thành tích")
+     * or automatically on entering QUEST_HUNTER mode.
      */
     suspend fun scanQuestsNow(ctx: BotExecutionContext): String {
         val cfg = ctx.config.questGem
@@ -146,19 +430,135 @@ class AutoQuestGemEngine {
             }
 
             val merged = publishScannedQuests(freshQuests, scannedSources, ctx)
-            val topTarget = GemQuestPlanner.pickActiveTarget(merged, cfg)
+            val topTarget = GemQuestPlanner.pickActiveTarget(
+                quests = merged,
+                config = cfg,
+                cooldownUntilMs = BotStateStore.runtime.value.questCooldownUntilMs,
+            )
             return if (merged.isEmpty()) {
-                "Không đọc được dòng nhiệm vụ nào — hãy mở sẵn Làng Chính Clash of Clans rồi quét lại."
+                "Không đọc được dòng Thành tích nào — hãy mở sẵn Làng Chính Clash of Clans rồi quét lại."
             } else {
                 val actionableCount = merged.count { it.isAutoActionable }
+                val totalGems = merged.sumOf { it.gemReward }
                 val targetHint = topTarget?.let {
-                    " | Ưu tiên #1: ${it.title} (${it.currentProgress}/${it.targetProgress}, +${it.gemReward} Gem)"
+                    " | Mục #1: ${it.title} (${formatCompact(it.currentProgress)}/${formatCompact(it.targetProgress)})"
                 }.orEmpty()
-                "Đã nhận diện ${merged.size} nhiệm vụ ($actionableCount tự cày được)$targetHint"
+                "Đã quét ${merged.size} nhiệm vụ ($actionableCount tự cày • +$totalGems Gem)$targetHint"
             }
         } finally {
             BotStateStore.updateRuntime { it.copy(questScanInProgress = false) }
         }
+    }
+
+    /**
+     * Fast targeted recheck of the currently focused mission's source tab:
+     * updates exact live progress, auto-claims any newly reached green "Nhận thưởng" button,
+     * celebrates completions, and auto-unpins so the sequential queue moves cleanly to Goal #2!
+     */
+    suspend fun recheckFocusedQuest(
+        ctx: BotExecutionContext,
+        focused: GemQuestItem,
+    ) {
+        val cfg = ctx.config.questGem
+        val prevProgress = focused.currentProgress
+        BotStateStore.setAction("Kiểm tra tiến độ '${focused.title}'...", GameScreenState.QUEST_MENU_OPEN)
+
+        val freshQuests = mutableListOf<GemQuestItem>()
+        val scannedSources = mutableSetOf<GemQuestSource>()
+
+        when (focused.source) {
+            GemQuestSource.HOME_ACHIEVEMENT -> {
+                val (quests, sources) = scanAndClaimProfileAchievements(
+                    ctx = ctx,
+                    allowClaim = cfg.autoClaimAchievements,
+                    collectQuests = true,
+                    scanBuilderTab = false,
+                    stopEarlyTargetId = null, // Full Home tab scan catches every newly claimable milestone too!
+                )
+                freshQuests.addAll(quests)
+                scannedSources.addAll(sources)
+            }
+
+            GemQuestSource.BUILDER_ACHIEVEMENT -> {
+                val (quests, sources) = scanAndClaimProfileAchievements(
+                    ctx = ctx,
+                    allowClaim = cfg.autoClaimAchievements,
+                    collectQuests = true,
+                    scanBuilderTab = true,
+                    skipHomeTab = true,
+                )
+                freshQuests.addAll(quests)
+                scannedSources.addAll(sources)
+            }
+
+            GemQuestSource.SEASON_CHALLENGE -> {
+                val seasonQuests = scanAndClaimSeasonChallenges(
+                    ctx = ctx,
+                    allowClaim = cfg.autoClaimSeasonRewards,
+                    scanChallengesTab = true,
+                )
+                freshQuests.addAll(seasonQuests)
+                scannedSources.add(GemQuestSource.SEASON_CHALLENGE)
+            }
+        }
+
+        if (scannedSources.isEmpty()) return
+
+        val merged = publishScannedQuests(freshQuests, scannedSources, ctx)
+        val updated = merged.firstOrNull { it.id == focused.id }
+
+        when {
+            updated == null -> {
+                // Disappeared from its freshly scanned tab -> milestone finished & claimed!
+                BotStateStore.recordQuestCompletedInSession(focused.title, focused.gemReward)
+                BotStateStore.log(
+                    "🏆 HOÀN THÀNH '${focused.title}'${if (focused.gemReward > 0) " (+${focused.gemReward} Gem)" else ""}! Chuyển sang mục tiếp theo!",
+                    LogLevel.SUCCESS,
+                )
+                clearPinnedIfMatches(ctx, focused.id)
+            }
+
+            updated.targetProgress > focused.targetProgress -> {
+                // Advanced to next star tier (e.g. 1★ -> 2★ or 2★ -> 3★)!
+                BotStateStore.recordQuestCompletedInSession("${focused.title} (lên sao)", focused.gemReward)
+                BotStateStore.log(
+                    "⭐ Đạt mốc sao '${focused.title}' (+${focused.gemReward} Gem)! Mốc mới: ${formatCompact(updated.currentProgress)}/${formatCompact(updated.targetProgress)}",
+                    LogLevel.SUCCESS,
+                )
+            }
+
+            updated.currentProgress > prevProgress -> {
+                val delta = updated.currentProgress - prevProgress
+                BotStateStore.log(
+                    "📈 '${updated.title}': ${formatCompact(prevProgress)} → ${formatCompact(updated.currentProgress)}/${formatCompact(updated.targetProgress)} (+${formatCompact(delta)} • ${updated.progressPercent}%)",
+                    LogLevel.SUCCESS,
+                )
+            }
+
+            else -> {
+                BotStateStore.log(
+                    "🔍 Tiến độ '${updated.title}': ${formatCompact(updated.currentProgress)}/${formatCompact(updated.targetProgress)} (${updated.progressPercent}%)",
+                    LogLevel.INFO,
+                )
+            }
+        }
+    }
+
+    private fun clearPinnedIfMatches(ctx: BotExecutionContext, completedId: String) {
+        val curCfg = BotStateStore.config.value
+        if (curCfg.questGem.pinnedQuestId == completedId) {
+            val nextCfg = curCfg.copy(questGem = curCfg.questGem.copy(pinnedQuestId = ""))
+            BotStateStore.updateConfig(nextCfg)
+            ConfigStorage(ctx.appContext).saveConfig(nextCfg)
+            refreshActiveTargetInStore(nextCfg.questGem)
+        }
+    }
+
+    private fun refreshActiveTargetInStore(cfg: com.cocauto.helper.model.QuestGemConfig) {
+        val snap = BotStateStore.runtime.value
+        val ranked = GemQuestPlanner.rankQuests(snap.detectedQuests, cfg, snap.questCooldownUntilMs)
+        val top = GemQuestPlanner.pickActiveTarget(ranked, cfg, snap.questCooldownUntilMs)
+        BotStateStore.updateRuntime { it.copy(detectedQuests = ranked, activeQuestTarget = top) }
     }
 
     private fun publishScannedQuests(
@@ -167,18 +567,18 @@ class AutoQuestGemEngine {
         ctx: BotExecutionContext,
     ): List<GemQuestItem> {
         val cfg = ctx.config.questGem
-        val existing = BotStateStore.runtime.value.detectedQuests
-        val merged = GemQuestParser.mergeDetectedQuests(existing, freshQuests, scannedSources)
-        val ranked = GemQuestPlanner.rankQuests(merged, cfg)
-        val topTarget = GemQuestPlanner.pickActiveTarget(ranked, cfg)
+        val snap = BotStateStore.runtime.value
+        val merged = GemQuestParser.mergeDetectedQuests(snap.detectedQuests, freshQuests, scannedSources)
+        val ranked = GemQuestPlanner.rankQuests(merged, cfg, snap.questCooldownUntilMs)
+        val topTarget = GemQuestPlanner.pickActiveTarget(ranked, cfg, snap.questCooldownUntilMs)
         BotStateStore.updateDetectedQuests(ranked, topTarget)
 
         if (ranked.isNotEmpty()) {
             val topStr = topTarget?.let {
-                " | Mục tiêu #1: ${it.title} (${it.currentProgress}/${it.targetProgress} • ${it.progressPercent}% • +${it.gemReward} Gem)"
+                " | Mục #1: ${it.title} (${formatCompact(it.currentProgress)}/${formatCompact(it.targetProgress)} • ${it.progressPercent}% • +${it.gemReward} Gem)"
             }.orEmpty()
             BotStateStore.log(
-                "Radar Gem: phát hiện ${ranked.size} nhiệm vụ (${ranked.count { it.isAutoActionable }} tự cày)$topStr",
+                "Radar Nhiệm vụ: ${ranked.size} mục (${ranked.count { it.isAutoActionable }} tự cày)$topStr",
                 LogLevel.SUCCESS,
             )
         }
@@ -186,20 +586,32 @@ class AutoQuestGemEngine {
     }
 
     /**
-     * Opens Player Profile (top-left XP badge), scans & scrolls through Home Village Thành tích
-     * (and optionally Builder Base Thành tích), claims verified green buttons, and parses all
-     * uncompleted Gem achievements with progress & rewards.
+     * Opens Player Profile (top-left XP badge), verifies modal opened, scans & scrolls COMPLETELY
+     * through Home Village Thành tích (up to 20 pages) and/or Builder Base Thành tích (up to 10 pages),
+     * claims every verified FREE green button, and extracts all uncompleted Gem achievements.
      */
     private suspend fun scanAndClaimProfileAchievements(
         ctx: BotExecutionContext,
         allowClaim: Boolean,
         collectQuests: Boolean,
         scanBuilderTab: Boolean,
+        skipHomeTab: Boolean = false,
+        stopEarlyTargetId: String? = null,
     ): Pair<List<GemQuestItem>, Set<GemQuestSource>> {
         val cal = ctx.calibration
-        BotStateStore.setAction("Quét & nhận Thành tích Gem...", GameScreenState.QUEST_MENU_OPEN)
-        ctx.tap(cal.profileBadgeButton, delayAfter = false)
-        ctx.sleep(720L)
+        BotStateStore.setAction("Mở Hồ sơ quét toàn bộ Thành tích...", GameScreenState.QUEST_MENU_OPEN)
+
+        // Check if Profile modal is ALREADY open (e.g. user opened Hồ sơ manually before tapping Scan!)
+        val alreadyOpen = ctx.withFrame { frame ->
+            val topOcr = ctx.ocrEngine.recognizeRoi(frame, modalTopTabsRoi, enhance = true)
+            ResourceParser.isProfileModalHeaderText(topOcr.fullText) ||
+                topOcr.lines.any { ResourceParser.isBuilderBaseProfileTabText(it.text) }
+        } ?: false
+
+        if (!alreadyOpen) {
+            ctx.tap(cal.profileBadgeButton, delayAfter = false)
+            ctx.sleep(780L)
+        }
 
         val collected = mutableListOf<GemQuestItem>()
         val scannedSources = mutableSetOf<GemQuestSource>()
@@ -207,47 +619,60 @@ class AutoQuestGemEngine {
         var totalGems = 0
 
         // 1. Scan Home Village Achievements ("Làng Chính")
-        val (homeQuests, homeClaimed, homeGems) = scanCurrentAchievementList(
-            ctx = ctx,
-            source = GemQuestSource.HOME_ACHIEVEMENT,
-            allowClaim = allowClaim,
-            collectQuests = collectQuests,
-            maxPages = 5,
-        )
-        collected.addAll(homeQuests)
-        scannedSources.add(GemQuestSource.HOME_ACHIEVEMENT)
-        totalClaimed += homeClaimed
-        totalGems += homeGems
+        if (!skipHomeTab) {
+            val homeTabPt = ctx.withFrame { frame ->
+                val tabOcr = ctx.ocrEngine.recognizeRoi(frame, modalTopTabsRoi, enhance = true)
+                tabOcr.lines.firstOrNull { ResourceParser.isHomeProfileTabText(it.text) }?.center
+            }
+            if (alreadyOpen && homeTabPt != null) {
+                ctx.tap(homeTabPt, delayAfter = false)
+                ctx.sleep(450L)
+            }
+            val (homeQuests, homeClaimed, homeGems) = scanCurrentAchievementList(
+                ctx = ctx,
+                source = GemQuestSource.HOME_ACHIEVEMENT,
+                allowClaim = allowClaim,
+                collectQuests = collectQuests,
+                maxPages = 20,
+                skipInitialHeaderSwipe = alreadyOpen,
+                stopEarlyTargetId = stopEarlyTargetId,
+            )
+            collected.addAll(homeQuests)
+            scannedSources.add(GemQuestSource.HOME_ACHIEVEMENT)
+            totalClaimed += homeClaimed
+            totalGems += homeGems
+        }
 
-        // 2. Optionally switch to Builder Base Achievements ("Căn cứ Thợ xây") inside the same Profile modal!
+        // 2. Switch to Builder Base Achievements ("Căn cứ Thợ xây") inside the same Profile modal
         if (scanBuilderTab) {
             val builderTabPt = ctx.withFrame { frame ->
                 val tabOcr = ctx.ocrEngine.recognizeRoi(frame, modalTopTabsRoi, enhance = true)
                 tabOcr.lines.firstOrNull { ResourceParser.isBuilderBaseProfileTabText(it.text) }?.center
-            }
-            if (builderTabPt != null) {
-                BotStateStore.setAction("Quét Thành tích Căn cứ Thợ xây...", GameScreenState.QUEST_MENU_OPEN)
-                ctx.tap(builderTabPt, delayAfter = false)
-                ctx.sleep(620L)
-                val (bbQuests, bbClaimed, bbGems) = scanCurrentAchievementList(
-                    ctx = ctx,
-                    source = GemQuestSource.BUILDER_ACHIEVEMENT,
-                    allowClaim = allowClaim,
-                    collectQuests = collectQuests,
-                    maxPages = 4,
-                )
-                collected.addAll(bbQuests)
-                scannedSources.add(GemQuestSource.BUILDER_ACHIEVEMENT)
-                totalClaimed += bbClaimed
-                totalGems += bbGems
-            }
+            } ?: NormPoint(0.475f, 0.165f)
+
+            BotStateStore.setAction("Quét Thành tích Căn cứ Thợ xây...", GameScreenState.QUEST_MENU_OPEN)
+            ctx.tap(builderTabPt, delayAfter = false)
+            ctx.sleep(680L)
+            val (bbQuests, bbClaimed, bbGems) = scanCurrentAchievementList(
+                ctx = ctx,
+                source = GemQuestSource.BUILDER_ACHIEVEMENT,
+                allowClaim = allowClaim,
+                collectQuests = collectQuests,
+                maxPages = 10,
+                skipInitialHeaderSwipe = false,
+                stopEarlyTargetId = stopEarlyTargetId,
+            )
+            collected.addAll(bbQuests)
+            scannedSources.add(GemQuestSource.BUILDER_ACHIEVEMENT)
+            totalClaimed += bbClaimed
+            totalGems += bbGems
         }
 
         if (totalClaimed > 0) {
             val suffix = if (totalGems > 0) " (~+$totalGems Gem)" else ""
-            BotStateStore.log("Hoàn tất nhận $totalClaimed mốc Thành tích$suffix!", LogLevel.SUCCESS)
-        } else {
-            BotStateStore.log("Đã quét Thành tích — chưa có mốc Gem mới cần bấm nhận.", LogLevel.INFO)
+            BotStateStore.log("🎉 Đã bấm nhận $totalClaimed mốc Thành tích$suffix!", LogLevel.SUCCESS)
+        } else if (!collectQuests) {
+            BotStateStore.log("Đã quét Thành tích — chưa có mốc Gem mới cần nhận.", LogLevel.INFO)
         }
         closeModalSafely(ctx)
         return collected to scannedSources
@@ -259,25 +684,38 @@ class AutoQuestGemEngine {
         allowClaim: Boolean,
         collectQuests: Boolean,
         maxPages: Int,
+        skipInitialHeaderSwipe: Boolean = false,
+        stopEarlyTargetId: String? = null,
     ): Triple<List<GemQuestItem>, Int, Int> {
         val found = mutableListOf<GemQuestItem>()
         var claimed = 0
         var gems = 0
         var lastSignature = ""
+        var consecutiveSameSig = 0
 
-        // Page 0 of "Hồ sơ của tôi" is always the player header/troops — swipe down once immediately to reach Achievements!
-        ctx.swipe(
-            from = NormPoint(0.50f, 0.80f),
-            to = NormPoint(0.50f, 0.24f),
-            durationMs = 320L,
-        )
-        ctx.sleep(420L)
+        // When starting at the top of Profile, page 0 is player info + troops -> swipe down once to enter Achievements!
+        if (!skipInitialHeaderSwipe) {
+            ctx.swipe(
+                from = NormPoint(0.50f, 0.82f),
+                to = NormPoint(0.50f, 0.22f),
+                durationMs = 340L,
+            )
+            ctx.sleep(450L)
+        }
 
         for (page in 0 until maxPages) {
             ctx.ensureRunning()
+            BotStateStore.setAction(
+                "Quét ${source.label} (trang ${page + 1}) — đã thấy ${found.size} mục...",
+                GameScreenState.QUEST_MENU_OPEN,
+            )
+
             val scanResult = ctx.withFrame { frame ->
                 val ocr = ctx.ocrEngine.recognizeRoi(frame, modalContentRoi, enhance = true)
-                val sig = ocr.lines.take(8).joinToString("|") { it.text.trim() }
+                val sig = ocr.lines
+                    .sortedBy { it.bounds.centerY }
+                    .take(10)
+                    .joinToString("|") { it.text.trim() }
                 val buttons = if (allowClaim) {
                     ResourceParser.findSafeClaimButtons(ocr.lines) { line ->
                         ImageAnalyzer.isGreenActionButton(frame, line.bounds)
@@ -297,7 +735,15 @@ class AutoQuestGemEngine {
             if (parsedQuests.isNotEmpty()) {
                 for (q in parsedQuests) {
                     val idx = found.indexOfFirst { it.id == q.id }
-                    if (idx < 0) found.add(q) else if (q.gemReward > found[idx].gemReward) found[idx] = q
+                    if (idx < 0) {
+                        found.add(q)
+                    } else {
+                        val old = found[idx]
+                        found[idx] = q.copy(
+                            gemReward = if (q.gemReward > 0) q.gemReward else old.gemReward,
+                            description = if (q.description.length >= old.description.length) q.description else old.description,
+                        )
+                    }
                 }
             }
 
@@ -305,11 +751,12 @@ class AutoQuestGemEngine {
                 for (btn in claimButtons) {
                     ctx.ensureRunning()
                     ctx.tap(btn.tapPoint, delayAfter = false)
-                    ctx.sleep(480L)
+                    ctx.sleep(520L)
                     claimed++
                     gems += btn.estimatedGems
                     val gemTag = if (btn.estimatedGems > 0) " (+${btn.estimatedGems} Gem)" else ""
-                    BotStateStore.log("Đã nhận thưởng Thành tích$gemTag!", LogLevel.SUCCESS)
+                    BotStateStore.log("🎁 Đã bấm Nhận thưởng Thành tích$gemTag!", LogLevel.SUCCESS)
+                    BotStateStore.recordQuestCompletedInSession("Thành tích", btn.estimatedGems)
                 }
                 BotStateStore.updateStats { s ->
                     s.copy(
@@ -317,20 +764,30 @@ class AutoQuestGemEngine {
                         gemsEarned = s.gemsEarned + claimButtons.sumOf { it.estimatedGems },
                     )
                 }
+                // After claiming, don't count same signature so next scroll still reads cleanly
+                consecutiveSameSig = 0
+            }
+
+            if (stopEarlyTargetId != null && found.any { it.id == stopEarlyTargetId } && claimButtons.isEmpty()) {
+                break
             }
 
             if (page > 0 && sig.isNotBlank() && sig == lastSignature) {
-                break
+                consecutiveSameSig++
+                if (consecutiveSameSig >= 2) break
+            } else {
+                consecutiveSameSig = 0
             }
             lastSignature = sig
 
             if (page + 1 < maxPages) {
+                // Smooth ~48% viewport swipe guarantees overlapping coverage with ZERO skipped rows!
                 ctx.swipe(
-                    from = NormPoint(0.50f, 0.80f),
-                    to = NormPoint(0.50f, 0.26f),
-                    durationMs = 340L,
+                    from = NormPoint(0.50f, 0.82f),
+                    to = NormPoint(0.50f, 0.34f),
+                    durationMs = 380L,
                 )
-                ctx.sleep(400L)
+                ctx.sleep(420L)
             }
         }
         return Triple(found, claimed, gems)
@@ -339,8 +796,7 @@ class AutoQuestGemEngine {
     /**
      * Opens Season / Starter Challenges (blue shield badge beside Attack):
      * 1. Optionally scans the "Thử thách" / "Challenges" tab to detect daily & active tasks.
-     * 2. Switches to "Phần thưởng" / "Rewards" tab and claims every verified FREE green "Nhận" button
-     *    (strictly skipping Gold Pass & paid rows; optionally converting full-storage items to Gems).
+     * 2. Switches to "Phần thưởng" / "Rewards" tab and claims every verified FREE green "Nhận" button.
      */
     private suspend fun scanAndClaimSeasonChallenges(
         ctx: BotExecutionContext,
@@ -351,7 +807,7 @@ class AutoQuestGemEngine {
         val cfg = ctx.config.questGem
         BotStateStore.setAction("Kiểm tra Thử thách Mùa nhận thưởng...", GameScreenState.QUEST_MENU_OPEN)
         ctx.tap(cal.seasonChallengesButton, delayAfter = false)
-        ctx.sleep(760L)
+        ctx.sleep(780L)
 
         val seasonQuests = mutableListOf<GemQuestItem>()
 
@@ -363,23 +819,27 @@ class AutoQuestGemEngine {
             }
             if (challengesTabPt != null) {
                 ctx.tap(challengesTabPt, delayAfter = false)
-                ctx.sleep(520L)
-                for (page in 0..1) {
+                ctx.sleep(540L)
+                var lastSig = ""
+                for (page in 0..3) {
                     ctx.ensureRunning()
-                    val parsed = ctx.withFrame { frame ->
+                    val pair = ctx.withFrame { frame ->
                         val ocr = ctx.ocrEngine.recognizeRoi(frame, modalContentRoi, enhance = true)
-                        GemQuestParser.parseQuestsFromOcrLines(ocr.lines, GemQuestSource.SEASON_CHALLENGE)
-                    }.orEmpty()
-                    for (q in parsed) {
+                        val sig = ocr.lines.take(6).joinToString("|") { it.text.trim() }
+                        sig to GemQuestParser.parseQuestsFromOcrLines(ocr.lines, GemQuestSource.SEASON_CHALLENGE)
+                    } ?: break
+                    for (q in pair.second) {
                         if (seasonQuests.none { it.id == q.id }) seasonQuests.add(q)
                     }
-                    if (page == 0) {
+                    if (page > 0 && pair.first.isNotBlank() && pair.first == lastSig) break
+                    lastSig = pair.first
+                    if (page < 3) {
                         ctx.swipe(
-                            from = NormPoint(0.50f, 0.78f),
-                            to = NormPoint(0.50f, 0.30f),
-                            durationMs = 320L,
+                            from = NormPoint(0.50f, 0.80f),
+                            to = NormPoint(0.50f, 0.34f),
+                            durationMs = 340L,
                         )
-                        ctx.sleep(380L)
+                        ctx.sleep(400L)
                     }
                 }
             }
@@ -393,7 +853,7 @@ class AutoQuestGemEngine {
             }
             if (rewardsTabPoint != null) {
                 ctx.tap(rewardsTabPoint, delayAfter = false)
-                ctx.sleep(520L)
+                ctx.sleep(540L)
             }
 
             var totalClaimed = 0
@@ -444,13 +904,135 @@ class AutoQuestGemEngine {
             if (totalClaimed > 0) {
                 val suffix = if (totalGems > 0) " (+$totalGems Gem)" else ""
                 BotStateStore.log("Đã nhận $totalClaimed phần thưởng Thử thách Mùa$suffix!", LogLevel.SUCCESS)
-            } else {
-                BotStateStore.log("Đã kiểm tra Thử thách Mùa — chưa có phần thưởng miễn phí mới.", LogLevel.INFO)
             }
         }
 
         closeModalSafely(ctx)
         return seasonQuests
+    }
+
+    /**
+     * Locates the Clan Castle ("Hội Thành") in Home Village, opens "Ngân khố" ("Treasury"),
+     * and taps the verified green "Thu thập" ("Collect") button if loot is available — directly
+     * advancing the "Thủ quỹ / Treasurer" (+100 / +1000 Gem) achievement!
+     */
+    suspend fun tryCollectClanCastleTreasury(ctx: BotExecutionContext): Boolean {
+        val cal = ctx.calibration
+        BotStateStore.setAction("Kiểm tra & thu Ngân khố Hội Thành (Thủ quỹ)...", GameScreenState.HOME_VILLAGE)
+        ctx.zoomOutCamera()
+        ctx.sleep(240L)
+
+        // Build ordered candidate tap points: calibrated Clan Castle point + any floating Clan Name label in base center
+        val candidatePoints = mutableListOf(cal.clanCastlePoint)
+        val bannerPoint = ctx.withFrame { frame ->
+            val ocr = ctx.ocrEngine.recognizeRoi(frame, villageCenterLabelRoi, enhance = true)
+            // Floating clan name banner sits directly above the Clan Castle roof
+            ocr.lines
+                .filter { line ->
+                    val norm = ResourceParser.normalizeForMatch(line.text)
+                    line.text.count { it.isLetter() } >= 3 &&
+                        !norm.contains("ngu") &&
+                        !norm.contains("day") &&
+                        !norm.contains("full") &&
+                        !norm.contains("sleep") &&
+                        !norm.contains("cap ") &&
+                        !norm.contains("lv")
+                }
+                .minByOrNull { kotlin.math.hypot(it.center.x - 0.50, it.center.y - 0.46) }
+                ?.let { NormPoint(it.center.x, (it.center.y + 0.045f).coerceIn(0.18f, 0.78f)) }
+        }
+        if (bannerPoint != null) {
+            candidatePoints.add(0, bannerPoint)
+        }
+
+        for (pt in candidatePoints.take(2)) {
+            ctx.ensureRunning()
+            ctx.tap(pt, delayAfter = false)
+            ctx.sleep(580L)
+
+            val treasuryBtn = ctx.withFrame { frame ->
+                val ocr = ctx.ocrEngine.recognizeRoi(frame, bottomObjectStripRoi, enhance = true)
+                val looksLikeCc = ResourceParser.isClanCastleLabelText(ocr.fullText) ||
+                    ocr.lines.any { ResourceParser.isTreasuryButtonText(it.text) }
+                if (!looksLikeCc) return@withFrame null
+                ocr.lines.firstOrNull { ResourceParser.isTreasuryButtonText(it.text) }?.center
+            }
+
+            if (treasuryBtn != null) {
+                ctx.tap(treasuryBtn, delayAfter = false)
+                ctx.sleep(680L)
+
+                val collectBtn = ctx.withFrame { frame ->
+                    val dialogOcr = ctx.ocrEngine.recognizeRoi(frame, cal.dialogCenterRoi, enhance = true)
+                    dialogOcr.lines.firstOrNull { line ->
+                        ResourceParser.isCollectTreasuryButtonText(line.text) &&
+                            ImageAnalyzer.isGreenActionButton(frame, line.bounds)
+                    }?.center
+                }
+
+                if (collectBtn != null) {
+                    ctx.tap(collectBtn, delayAfter = false)
+                    ctx.sleep(580L)
+                    // Confirm if a second confirmation prompt appears ("Kho đã đầy một phần...")
+                    val confirmBtn = ctx.withFrame { frame ->
+                        val dlg = ctx.ocrEngine.recognizeRoi(frame, cal.dialogCenterRoi, enhance = true)
+                        dlg.lines.firstOrNull { line ->
+                            ResourceParser.isConfirmDialogButtonText(line.text) &&
+                                ImageAnalyzer.isGreenActionButton(frame, line.bounds)
+                        }?.center
+                    }
+                    if (confirmBtn != null) {
+                        ctx.tap(confirmBtn, delayAfter = false)
+                        ctx.sleep(480L)
+                    }
+                    closeModalSafely(ctx)
+                    BotStateStore.log("💰 Đã thu thập Vàng/Tiên dược từ Ngân khố Hội Thành (cày Thủ quỹ)!", LogLevel.SUCCESS)
+                    return true
+                }
+
+                closeModalSafely(ctx)
+                return false
+            }
+
+            ctx.tap(cal.dismissAreaPoint, delayAfter = false)
+            ctx.sleep(240L)
+        }
+        return false
+    }
+
+    /**
+     * Dedicated obstacle clearing step for "Gọn gàng và Sạch sẽ" (+Gem Box + regular trees/bushes/rocks).
+     * Clears Home Village first; if 0 found and enabled, also clears Builder Base regular obstacles!
+     */
+    private suspend fun executeObstacleClearStep(
+        ctx: BotExecutionContext,
+        freeBuilders: Int,
+        builderBaseEngine: BuilderBaseFarmEngine,
+    ): Int {
+        val cfg = ctx.config.questGem
+        var totalCleared = 0
+        var remaining = freeBuilders.coerceAtLeast(1)
+
+        if (cfg.autoClearGemBox && remaining >= 1) {
+            if (clearGemBoxIfPresent(ctx)) {
+                totalCleared++
+                remaining = (remaining - 1).coerceAtLeast(0)
+            }
+        }
+        if (remaining >= 1) {
+            val homeCleared = clearRegularObstaclesIfReady(ctx, freeBuilders = remaining, allowInnerBand = false)
+            totalCleared += homeCleared
+        }
+
+        // Builder Base obstacles ALSO count toward "Gọn gàng và Sạch sẽ / Nice and Tidy"!
+        if (totalCleared == 0 && cfg.autoClearBuilderBaseObstacles && cfg.autoSwitchVillageForQuests) {
+            BotStateStore.log("🌳 Hết cây thường ở Làng Chính — sang Căn cứ Thợ xây kiểm tra cây/đá!", LogLevel.INFO)
+            builderBaseEngine.switchToBuilderBase(ctx)
+            val bbCleared = clearRegularObstaclesIfReady(ctx, freeBuilders = 1, allowInnerBand = true)
+            totalCleared += bbCleared
+            builderBaseEngine.switchBackToHomeVillage(ctx)
+        }
+        return totalCleared
     }
 
     private suspend fun handleOverflowToGemsPopup(
@@ -558,26 +1140,27 @@ class AutoQuestGemEngine {
 
     /**
      * Safely clears respawnable regular trees, bushes, fallen trunks, mushrooms, and small stones
-     * around the zoomed-out Home Village to progress "Người dọn vườn / Nice and Tidy" & farm 0..6 Gems!
+     * around the zoomed-out village to progress "Gọn gàng và Sạch sẽ / Nice and Tidy" & farm 0..6 Gems!
      * Strictly protects special/event/seasonal obstacles and NEVER spends Gems or red costs.
      */
     private suspend fun clearRegularObstaclesIfReady(
         ctx: BotExecutionContext,
         freeBuilders: Int,
-    ) {
+        allowInnerBand: Boolean = false,
+    ): Int {
         val cfg = ctx.config.questGem
         val cal = ctx.calibration
         val maxToClear = minOf(cfg.maxObstaclesPerCycle.coerceIn(1, 5), freeBuilders.coerceAtLeast(0))
-        if (maxToClear <= 0) return
+        if (maxToClear <= 0) return 0
 
         val maxCost = cfg.maxObstacleClearCost.coerceIn(250L, 100_000L)
         ctx.zoomOutCamera()
-        ctx.sleep(220L)
+        ctx.sleep(240L)
 
         val candidates = ctx.withFrame { frame ->
-            ImageAnalyzer.findClearableObstaclePoints(frame, maxPoints = 6)
+            ImageAnalyzer.findClearableObstaclePoints(frame, maxPoints = 10, allowInnerBand = allowInnerBand)
         }.orEmpty()
-        if (candidates.isEmpty()) return
+        if (candidates.isEmpty()) return 0
 
         var clearedCount = 0
         for (pt in candidates) {
@@ -618,7 +1201,7 @@ class AutoQuestGemEngine {
 
             if (verified != null) {
                 val (obsName, obsCost, removePt) = verified
-                BotStateStore.setAction("Dọn '$obsName' kiếm Gem & Thành tích...", GameScreenState.HOME_VILLAGE)
+                BotStateStore.setAction("Dọn '$obsName' kiếm Gem & Gọn gàng và Sạch sẽ...", GameScreenState.HOME_VILLAGE)
                 ctx.tap(removePt, delayAfter = false)
                 ctx.sleep(650L)
                 ctx.tap(cal.dismissAreaPoint, delayAfter = false)
@@ -629,11 +1212,26 @@ class AutoQuestGemEngine {
                     s.copy(obstaclesCleared = s.obstaclesCleared + 1)
                 }
                 val costTag = if (obsCost > 0L) " ($obsCost)" else ""
-                BotStateStore.log("Đã cho Thợ dọn '$obsName'$costTag — cày Thành tích Người dọn vườn & kiếm Gem!", LogLevel.SUCCESS)
+                BotStateStore.log("🌳 Đã cho Thợ dọn '$obsName'$costTag — cày Gọn gàng và Sạch sẽ & kiếm Gem!", LogLevel.SUCCESS)
             } else {
                 ctx.tap(cal.dismissAreaPoint, delayAfter = false)
                 ctx.sleep(240L)
             }
+        }
+        return clearedCount
+    }
+
+    private fun updateLiveStatsFromSnapshot(snap: HomeStatusSnapshot?) {
+        if (snap == null) return
+        val res = snap.resources
+        val fill = snap.storageFill
+        val bld = snap.builders
+        BotStateStore.updateStats {
+            it.copy(
+                lastHomeResources = if (res.gold > 0L || res.elixir > 0L) res else it.lastHomeResources,
+                lastStorageFill = if (fill.goldPercent > 0 || fill.elixirPercent > 0) fill else it.lastStorageFill,
+                lastBuilderStatus = if (bld.isValid) bld else it.lastBuilderStatus,
+            )
         }
     }
 
@@ -644,5 +1242,14 @@ class AutoQuestGemEngine {
         ctx.sleep(420L)
         ctx.tap(cal.dismissAreaPoint, delayAfter = false)
         ctx.sleep(280L)
+    }
+
+    companion object {
+        fun formatCompact(value: Long): String = when {
+            value >= 1_000_000_000L -> String.format("%.2fB", value / 1_000_000_000.0)
+            value >= 1_000_000L -> String.format("%.2fM", value / 1_000_000.0)
+            value >= 10_000L -> String.format("%.1fK", value / 1_000.0)
+            else -> value.toString()
+        }
     }
 }
