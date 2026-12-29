@@ -11,6 +11,8 @@ import com.cocauto.helper.model.DeployStrategyType
 import com.cocauto.helper.model.NormPoint
 import com.cocauto.helper.model.NormRect
 import com.cocauto.helper.vision.BattleFieldLayout
+import com.cocauto.helper.vision.CardKind
+import com.cocauto.helper.vision.DetectedTroopCard
 import com.cocauto.helper.vision.SpellStyle
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -112,5 +114,18 @@ class CalibrationAndDeployStrategyTest {
         // Verify wide 19.5:9 troop deploy corners stay inside real grass (not outer forest x < 0.14 or x > 0.86)
         assertTrue(profile.deployLeft.x >= 0.18f)
         assertTrue(profile.deployRight.x <= 0.82f)
+    }
+
+    @Test
+    fun filterDeployableUnits_strictlySkipsAllSpellCards() {
+        val mixedBar = listOf(
+            DetectedTroopCard(NormPoint(0.20f, 0.90f), count = 7, rawLabel = "x7", kind = CardKind.TROOP),
+            DetectedTroopCard(NormPoint(0.32f, 0.90f), count = 1, rawLabel = "Tướng", kind = CardKind.HERO),
+            DetectedTroopCard(NormPoint(0.45f, 0.90f), count = 2, rawLabel = "x2", kind = CardKind.SPELL, spellStyle = SpellStyle.TROOP_SUPPORT),
+            DetectedTroopCard(NormPoint(0.55f, 0.90f), count = 1, rawLabel = "x1", kind = CardKind.SPELL, spellStyle = SpellStyle.CORE_OFFENSIVE),
+        )
+        val deployable = DeployStrategyEngine.filterDeployableUnits(mixedBar)
+        assertEquals(2, deployable.size)
+        assertTrue(deployable.none { it.kind == CardKind.SPELL })
     }
 }

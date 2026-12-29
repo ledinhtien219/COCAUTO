@@ -16,14 +16,11 @@ import com.cocauto.helper.vision.ImageAnalyzer
 import com.cocauto.helper.vision.SpellStyle
 
 /**
- * Smart Clash of Clans battle deployment engine with distinct handling for:
+ * Smart Clash of Clans battle deployment engine focusing purely on Troops & Heroes (NO spell casting):
  * 1. TROOPS: fanned smoothly across verified deployable green grass edges around the enemy base
  *    (height-scaled isometric diamond so drops NEVER miss into outer trees/river or clump on 1 tile!)
- * 2. HEROES: single crisp drop right behind the primary troop push edge + timed Hero Ability trigger
- * 3. CORE OFFENSIVE SPELLS (Lightning / Freeze / Earthquake / Poison): exact single taps directly
- *    onto the densest detected enemy building/defense clusters INSIDE the base
- * 4. TROOP SUPPORT SPELLS (Heal / Rage / Jump / Haste): dropped after a 3.5s breach delay directly
- *    on top of advancing troops pushing into the enemy base (NEVER on empty outer grass!)
+ * 2. HEROES & CLAN CASTLE: crisp drop right behind the primary troop push edge + timed Hero Ability trigger
+ * 3. SPELLS: intentionally ignored so bot never wastes spells on wrong tiles
  */
 object DeployStrategyEngine {
 
@@ -209,16 +206,12 @@ object DeployStrategyEngine {
 
         val troopCards = detectedCards.filter { it.kind == CardKind.TROOP }
         val heroCards = detectedCards.filter { it.kind == CardKind.HERO }
-        val offensiveSpells = detectedCards.filter { it.kind == CardKind.SPELL && it.spellStyle == SpellStyle.CORE_OFFENSIVE }
-        val supportSpells = detectedCards.filter { it.kind == CardKind.SPELL && it.spellStyle == SpellStyle.TROOP_SUPPORT }
+        val skippedSpellsCount = detectedCards.count { it.kind == CardKind.SPELL }
 
         val troopSummary = troopCards.joinToString(",") { it.rawLabel.ifBlank { "x${it.count}" } }
-        val spellSummary = (offensiveSpells + supportSpells).joinToString(",") {
-            val tag = if (it.spellStyle == SpellStyle.TROOP_SUPPORT) "HT" else "TC"
-            "${it.rawLabel.ifBlank { "x${it.count}" }}($tag)"
-        }
+        val spellNote = if (skippedSpellsCount > 0) " (bỏ qua $skippedSpellsCount ô phép)" else ""
         BotStateStore.log(
-            "Đội hình: ${troopCards.size} lính [$troopSummary] | ${heroCards.size} Tướng | ${offensiveSpells.size + supportSpells.size} phép [$spellSummary]",
+            "Đội hình: ${troopCards.size} lính [$troopSummary] | ${heroCards.size} Tướng$spellNote",
             LogLevel.SUCCESS,
         )
         battleField?.let { bf ->
@@ -289,15 +282,8 @@ object DeployStrategyEngine {
             ctx.executeNormalizedBatch(heroBatch)
         }
 
-        // 4. PHASE 3 — Core Offensive Spells (Lightning/Freeze/EQ/Poison) -> STRAIGHT ON ENEMY BASE CORE!
-        if (offensiveSpells.isNotEmpty()) {
-            ctx.ensureRunning()
-            BotStateStore.setAction("Ném ${offensiveSpells.size} phép tấn công vào giữa nhà địch!")
-            deploySpellCards(ctx, offensiveSpells, cfg, cal, battleField, SpellStyle.CORE_OFFENSIVE)
-        }
-
-        // 5. PHASE 4 — Fast cleanup pass ONLY for leftover TROOPS using GUARANTEED far-outer grass flanks
-        //    (so even on an ultra-wide TH9-TH17 base, 100% of P.E.K.K.A / Giants / Archers NEVER stay stuck!)
+        // 4. PHASE 3 — Fast cleanup pass ONLY for leftover TROOPS using GUARANTEED far-outer grass flanks
+        //    (Spells are intentionally skipped so the bot never wastes spells!)
         ctx.ensureRunning()
         ctx.sleep(200L)
         val remainingTroops = scanAvailableCards(ctx).filter { it.kind == CardKind.TROOP }
@@ -306,25 +292,11 @@ object DeployStrategyEngine {
             deployTroopCardsBatch(ctx, remainingTroops, outerFlankBackupGrassPoints(), divisor = 1)
         }
 
-        // 6. PHASE 5 — Wait for troops to push inside walls, then drop Support Spells (Heal/Rage/Jump) ON TROOPS!
-        var waitedMs = 0L
-        if (supportSpells.isNotEmpty()) {
-            ctx.ensureRunning()
-            val breachWaitMs = 3_400L
-            BotStateStore.setAction("Chờ lính vào sâu rồi ném phép hỗ trợ (Heal/Rage)...")
-            ctx.sleep(breachWaitMs)
-            waitedMs += breachWaitMs
-            deploySpellCards(ctx, supportSpells, cfg, cal, battleField, SpellStyle.TROOP_SUPPORT)
-        }
-
-        // 7. PHASE 6 — Trigger Hero Abilities after configured delay
+        // 5. PHASE 4 — Trigger Hero Abilities after configured delay
         if (heroCards.isNotEmpty() && cfg.triggerHeroAbilityAfterSec > 0) {
             val targetWaitMs = cfg.triggerHeroAbilityAfterSec.coerceIn(1, 15) * 1_000L
-            val remainingWait = (targetWaitMs - waitedMs).coerceAtLeast(0L)
-            if (remainingWait > 0L) {
-                BotStateStore.setAction("Chờ bật kỹ năng Tướng (${remainingWait / 1000L}s)")
-                ctx.sleep(remainingWait)
-            }
+            BotStateStore.setAction("Chờ bật kỹ năng Tướng (${targetWaitMs / 1000L}s)")
+            ctx.sleep(targetWaitMs)
             ctx.executeNormalizedBatch(heroCards.map { NormTouchStep(it.tapPoint, holdMs = 45L, pauseAfterMs = 110L) })
         }
     }
@@ -381,76 +353,6 @@ object DeployStrategyEngine {
                 }
             }
             ctx.executeNormalizedBatch(batchSteps)
-        }
-    }
-
-    /**
-     * Drops each Spell card with EXACT single taps (`holdMs = 45L`, NEVER held down!) strictly
-     * inside the enemy base on core defenses or advancing troop paths.
-     */
-    private suspend fun deploySpellCards(
-        ctx: BotExecutionContext,
-        spellCards: List<DetectedTroopCard>,
-        cfg: HomeFarmConfig,
-        cal: CalibrationProfile,
-        battleField: BattleFieldLayout?,
-        style: SpellStyle,
-    ) {
-        for (spell in spellCards) {
-            ctx.ensureRunning()
-            val plannedPool = planSpellTargets(
-                strategy = cfg.deployStrategy,
-                calibration = cal,
-                focusedEdges = cfg.focusedEdges,
-                battleField = battleField,
-                style = style,
-                spellCount = maxOf(spell.count, 5),
-            )
-            val initialTargets = plannedPool.take(spell.count.coerceIn(1, 12))
-            val batch = mutableListOf<NormTouchStep>()
-            batch.add(NormTouchStep(spell.tapPoint, holdMs = 45L, pauseAfterMs = 115L))
-            val gapMs = if (style == SpellStyle.TROOP_SUPPORT) 600L else 185L
-            for (pt in initialTargets) {
-                batch.add(NormTouchStep(pt, holdMs = 45L, pauseAfterMs = gapMs))
-            }
-            ctx.executeNormalizedBatch(batch)
-
-            var totalDropped = initialTargets.size
-            val droppedCoords = initialTargets.toMutableList()
-
-            // Verify card turned grayscale (x0): if OCR missed count (e.g., read x1 instead of x2),
-            // cleanly drop remaining spells onto distinct interior targets until the card greys out!
-            val spellRect = NormRect(
-                left = (spell.tapPoint.x - 0.025f).coerceIn(0.01f, 0.94f),
-                top = 0.840f,
-                right = (spell.tapPoint.x + 0.025f).coerceIn(0.06f, 0.99f),
-                bottom = 0.965f,
-            ).normalized()
-            val maxExtra = 4
-            for (extra in 0 until maxExtra) {
-                ctx.ensureRunning()
-                ctx.sleep(if (style == SpellStyle.TROOP_SUPPORT) 520L else 220L)
-                val stillAvailable = ctx.withFrame { frame ->
-                    ImageAnalyzer.isTroopSlotAvailable(frame, spellRect)
-                } ?: false
-                if (!stillAvailable) break
-                val nextPt = plannedPool[(totalDropped) % plannedPool.size]
-                ctx.executeNormalizedBatch(
-                    listOf(
-                        NormTouchStep(spell.tapPoint, holdMs = 45L, pauseAfterMs = 95L),
-                        NormTouchStep(nextPt, holdMs = 45L, pauseAfterMs = 160L),
-                    ),
-                )
-                totalDropped++
-                droppedCoords.add(nextPt)
-            }
-
-            val kindText = if (style == SpellStyle.TROOP_SUPPORT) "hỗ trợ lính" else "giữa nhà địch"
-            val coordStr = droppedCoords.joinToString(" ") { "(${"%.2f".format(it.x)},${"%.2f".format(it.y)})" }
-            BotStateStore.log(
-                "Đã ném $totalDropped phép (${spell.rawLabel.ifBlank { "x$totalDropped" }}) vào $kindText $coordStr!",
-                LogLevel.INFO,
-            )
         }
     }
 
@@ -512,7 +414,7 @@ object DeployStrategyEngine {
             ctx.executeNormalizedBatch(batch)
         }
 
-        // Drop configured Hero slots cleanly (1 tap each)
+        // Drop configured Hero slots cleanly (1 tap each; Spells are intentionally skipped!)
         for (heroSlot in cfg.heroSlotIndices.sorted()) {
             ctx.ensureRunning()
             val slotPt = cal.troopSlotPoint(heroSlot, totalBarSlots)
@@ -521,32 +423,17 @@ object DeployStrategyEngine {
             ctx.tap(dropPoints.firstOrNull() ?: cal.deployLeft, delayAfter = false)
             ctx.sleep(120L)
         }
-
-        // Drop configured Spell slots strictly INSIDE the enemy base (never on outer grass!)
-        if (cfg.spellSlotIndices.isNotEmpty()) {
-            val spellTargets = planSpellTargets(
-                strategy = cfg.deployStrategy,
-                calibration = cal,
-                focusedEdges = cfg.focusedEdges,
-                battleField = battleField,
-                style = SpellStyle.CORE_OFFENSIVE,
-                spellCount = 3,
-            )
-            for (spellSlot in cfg.spellSlotIndices.sorted()) {
-                ctx.ensureRunning()
-                ctx.tap(cal.troopSlotPoint(spellSlot, totalBarSlots), delayAfter = false)
-                ctx.sleep(120L)
-                for (pt in spellTargets) {
-                    ctx.tap(pt, delayAfter = false)
-                    ctx.sleep(170L)
-                }
-            }
-        }
     }
 
+    /**
+     * Pure helper selecting only deployable unit cards (Troops + Heroes), strictly excluding Spells.
+     */
+    fun filterDeployableUnits(cards: List<DetectedTroopCard>): List<DetectedTroopCard> =
+        cards.filter { it.kind != CardKind.SPELL }
+
     suspend fun areAllTroopSlotsEmpty(ctx: BotExecutionContext): Boolean {
-        val cards = scanAvailableCards(ctx)
-        if (cards.isNotEmpty()) return false
+        val remainingUnits = filterDeployableUnits(scanAvailableCards(ctx))
+        if (remainingUnits.isNotEmpty()) return false
         val cfg = ctx.config.homeFarm
         val totalBarSlots = maxOf(10, cfg.troopSlotCount).coerceAtMost(13)
         return ctx.withFrame { frame ->

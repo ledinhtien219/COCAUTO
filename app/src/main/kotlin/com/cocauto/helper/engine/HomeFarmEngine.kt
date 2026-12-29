@@ -289,7 +289,7 @@ class HomeFarmEngine {
                         cardsDef.await() to lootDef.await()
                     }
                 }
-                val liveCards = fastPair?.first.orEmpty()
+                val liveCards = DeployStrategyEngine.filterDeployableUnits(fastPair?.first.orEmpty())
                 val quickLoot = fastPair?.second ?: scoutAnalysis.preParsedLoot ?: LootReading()
                 if (liveCards.isEmpty()) {
                     BotStateStore.log("Không thấy quân trên thanh thả lính — quay về làng chờ có quân.", LogLevel.WARN)

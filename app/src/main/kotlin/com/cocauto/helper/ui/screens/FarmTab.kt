@@ -426,7 +426,7 @@ fun FarmTab(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = if (showAdvancedDeploy) "Ẩn tùy chỉnh ô lính & thời gian" else "Tùy chỉnh nâng cao (ô lính, tướng, phép, thời gian)",
+                    text = if (showAdvancedDeploy) "Ẩn tùy chỉnh ô lính & thời gian" else "Tùy chỉnh nâng cao (ô lính, tướng, thời gian)",
                     style = MaterialTheme.typography.labelLarge,
                     color = ClashSky,
                     fontWeight = FontWeight.SemiBold,
@@ -493,20 +493,6 @@ fun FarmTab(
                                 onClick = {
                                     val next = if (chosen) home.heroSlotIndices - slot else home.heroSlotIndices + slot
                                     onUpdateConfig { it.copy(homeFarm = it.homeFarm.copy(heroSlotIndices = next)) }
-                                },
-                                label = { Text("Ô $slot") },
-                            )
-                        }
-                    }
-                    SettingGroupLabel("Vị trí ô Phép dự phòng:")
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        (7..12).forEach { slot ->
-                            val chosen = slot in home.spellSlotIndices
-                            FilterChip(
-                                selected = chosen,
-                                onClick = {
-                                    val next = if (chosen) home.spellSlotIndices - slot else home.spellSlotIndices + slot
-                                    onUpdateConfig { it.copy(homeFarm = it.homeFarm.copy(spellSlotIndices = next)) }
                                 },
                                 label = { Text("Ô $slot") },
                             )
