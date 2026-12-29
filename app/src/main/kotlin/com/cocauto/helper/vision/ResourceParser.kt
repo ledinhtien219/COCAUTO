@@ -487,7 +487,7 @@ object ResourceParser {
             // Case 1: Classic 1-line row containing BOTH building name AND cost on the same line
             if (!row.isSubLabelOnly && row.cleanName.isNotBlank() && row.costItem != null && row.costValue != null) {
                 val normName = normalizeForMatch(row.cleanName)
-                val isWall = normName.contains("wall") || normName.contains("tuong")
+                val isWall = isWallCandidateName(normName)
                 val isNew = (insideNewBuildingSection || row.isNewTag) && !isWall
                 val currency = currencyResolver(row.costItem)
                 val isRed = redCostResolver(row.costItem)
@@ -531,7 +531,7 @@ object ResourceParser {
                     val nextCostItem = mergedNext.costItem
                     val nextCostValue = mergedNext.costValue
                     val normName = normalizeForMatch(row.cleanName)
-                    val isWall = normName.contains("wall") || normName.contains("tuong")
+                    val isWall = isWallCandidateName(normName)
                     val isNew = (insideNewBuildingSection || row.isNewTag || mergedNext.isNewTag) && !isWall
                     val currency = currencyResolver(nextCostItem)
                     val isRed = redCostResolver(nextCostItem)
@@ -641,9 +641,19 @@ object ResourceParser {
         }
     }
 
+    private fun isWallCandidateName(normName: String): Boolean {
+        return normName.contains("wall") ||
+            normName.contains("tuong") ||
+            normName.contains("tu0ng") ||
+            (normName.contains("thanh") && normName.contains("x "))
+    }
+
     /**
-     * Selects an affordable Wall ("Tường") candidate from the Builder drawer fitting current Gold/Elixir,
-     * configured thresholds, and reserves — run LAST after all eligible buildings have been upgraded.
+     * Selects an affordable Wall ("Tường" / "Tường thành") candidate from the Builder drawer fitting
+     * current Gold/Elixir, configured thresholds, and reserves — run LAST after eligible buildings.
+     * Note: Clash of Clans's Builder sidebar ALWAYS displays a Gold coin next to Walls even when
+     * Level 5+ Walls can be upgraded with BOTH Gold and Elixir, so currency selection is driven by
+     * [chooseWallUpgradeCurrency] rather than locking strictly to the sidebar's Gold coin icon!
      */
     fun selectBestWallCandidate(
         candidates: List<UpgradeCandidate>,
@@ -653,39 +663,19 @@ object ResourceParser {
     ): Pair<UpgradeCandidate, CurrencyType>? {
         if (!config.autoUpgradeWalls || builderStatus.freeBuilders < 1) return null
         val wallCandidates = candidates.filter {
-            it.isWall && !it.isUnaffordableRed && it.currency != CurrencyType.GEMS
+            it.isWall && it.currency != CurrencyType.GEMS && it.cost >= 50L
         }
         for (wall in wallCandidates) {
-            val chosenCurrency = when (wall.currency) {
-                CurrencyType.GOLD -> {
-                    val allowed = config.wallCurrencyMode == WallCurrencyMode.GOLD_ONLY ||
-                        config.wallCurrencyMode == WallCurrencyMode.BOTH
-                    if (allowed &&
-                        home.gold >= config.wallGoldThreshold &&
-                        respectsResourceReserve(home, wall.cost, CurrencyType.GOLD, config)
-                    ) {
-                        CurrencyType.GOLD
-                    } else {
-                        null
-                    }
-                }
-                CurrencyType.ELIXIR -> {
-                    val allowed = config.wallCurrencyMode == WallCurrencyMode.ELIXIR_ONLY ||
-                        config.wallCurrencyMode == WallCurrencyMode.BOTH
-                    if (allowed &&
-                        home.elixir >= config.wallElixirThreshold &&
-                        respectsResourceReserve(home, wall.cost, CurrencyType.ELIXIR, config)
-                    ) {
-                        CurrencyType.ELIXIR
-                    } else {
-                        null
-                    }
-                }
-                else -> chooseWallUpgradeCurrency(home, builderStatus, config, estimatedWallCost = wall.cost)
-            }
-            if (chosenCurrency != null) {
-                return wall to chosenCurrency
-            }
+            val chosenCurrency = chooseWallUpgradeCurrency(
+                home = home,
+                builderStatus = builderStatus,
+                config = config,
+                estimatedWallCost = wall.cost,
+            ) ?: continue
+            // Only skip a red sidebar cost if we are paying with Gold (sidebar turns red when Gold < cost
+            // even when Elixir is abundant and can still upgrade the wall!).
+            if (chosenCurrency == CurrencyType.GOLD && wall.isUnaffordableRed) continue
+            return wall to chosenCurrency
         }
         return null
     }

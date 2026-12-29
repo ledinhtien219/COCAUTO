@@ -34,8 +34,12 @@ class AutoUpgradeEngine {
     private var lastLabCheckAtMs: Long = 0L
 
     private val sidebarCloseButton = NormPoint(0.940f, 0.045f)
-    private val bottomActionStripRoi = NormRect(0.18f, 0.74f, 0.86f, 0.97f)
-    private val upgradeModalConfirmRoi = NormRect(0.24f, 0.62f, 0.80f, 0.90f)
+    // Strictly LEFT of the open Builder sidebar (x <= 0.68) so sidebar headers never pollute button OCR!
+    private val bottomActionStripRoi = NormRect(0.10f, 0.72f, 0.68f, 0.975f)
+    // For Walls: strictly bottom action row (y >= 0.795) so Row-1 "Nâng cấp thêm" (+Wall bulk selector) is NEVER matched!
+    private val wallBottomActionStripRoi = NormRect(0.10f, 0.795f, 0.68f, 0.975f)
+    // Strictly BELOW the yellow Gold Pass promo banner (y ≈ 0.75) and covering the full bottom green "Xác nhận" button (y ≈ 0.81..0.94)!
+    private val upgradeModalConfirmRoi = NormRect(0.24f, 0.785f, 0.86f, 0.958f)
 
     suspend fun runUpgradeCycle(
         ctx: BotExecutionContext,
@@ -324,100 +328,132 @@ class AutoUpgradeEngine {
         var currentBuilders = initialBuilders
 
         val maxLoops = cfg.maxWallsPerCycle.coerceIn(1, 30)
-        for (i in 1..maxLoops) {
-            if (currentBuilders.freeBuilders < 1) break
-            // Quick pre-check before opening sidebar
-            if (ResourceParser.chooseWallUpgradeCurrency(currentHome, currentBuilders, cfg) == null) {
-                break
-            }
+        var sidebarOpen = false
+        var jumpedToBottom = false
+        try {
+            for (i in 1..maxLoops) {
+                if (currentBuilders.freeBuilders < 1) break
+                // Quick pre-check before opening sidebar
+                if (ResourceParser.chooseWallUpgradeCurrency(currentHome, currentBuilders, cfg) == null) {
+                    break
+                }
 
-            BotStateStore.setAction("Cuối cùng: kiểm tra nâng Tường #$i", GameScreenState.BUILDER_SUGGESTIONS_OPEN)
-            ctx.tap(cal.builderBadgeButton, delayAfter = false)
-            ctx.sleep(620L)
+                BotStateStore.setAction("Kiểm tra nâng Tường #$i/$maxLoops", GameScreenState.BUILDER_SUGGESTIONS_OPEN)
+                if (!sidebarOpen) {
+                    ctx.tap(cal.builderBadgeButton, delayAfter = false)
+                    ctx.sleep(620L)
+                    sidebarOpen = true
+                    jumpedToBottom = false
+                }
 
-            // Walls are often further down in the 2026 sidebar -> scan up to 3 pages
-            var wallSelection: Pair<com.cocauto.helper.model.UpgradeCandidate, CurrencyType>? = null
-            var lastSig = ""
-            for (page in 0..2) {
-                val candidates = scanUpgradeDrawer(ctx, cal.builderSuggestionsRoi)
-                val sig = candidates.joinToString("|") { "${it.name}:${it.cost}" }
-                wallSelection = ResourceParser.selectBestWallCandidate(candidates, currentHome, currentBuilders, cfg)
-                if (wallSelection != null) break
-                if (page > 0 && (candidates.isEmpty() || sig == lastSig)) break
-                lastSig = sig
-                if (page < 2) {
-                    scrollBuilderSidebarDown(ctx)
+                // In 2026 CoC (especially TH8-TH17), "Tường thành" ("Wall") lives near the VERY BOTTOM of the
+                // Builder sidebar right above Town Hall (often page 6-10!). Fast-fling to bottom first on loop #1,
+                // then scan up to 8 pages if still not visible!
+                if (!jumpedToBottom) {
+                    scrollBuilderSidebarToBottomFast(ctx)
+                    jumpedToBottom = true
+                }
+
+                var wallSelection: Pair<com.cocauto.helper.model.UpgradeCandidate, CurrencyType>? = null
+                var lastSig = ""
+                for (page in 0..7) {
+                    val candidates = scanUpgradeDrawer(ctx, cal.builderSuggestionsRoi)
+                    val sig = candidates.joinToString("|") { "${it.name}:${it.cost}" }
+                    wallSelection = ResourceParser.selectBestWallCandidate(candidates, currentHome, currentBuilders, cfg)
+                    if (wallSelection != null) break
+                    if (page > 0 && (candidates.isEmpty() || sig == lastSig)) break
+                    lastSig = sig
+                    if (page < 7) {
+                        // Already flung to bottom: sweep upward slightly if we overshot, or downward if more pages exist
+                        if (page < 2) {
+                            scrollBuilderSidebarDown(ctx)
+                        } else {
+                            scrollBuilderSidebarUp(ctx)
+                        }
+                    }
+                }
+
+                if (wallSelection == null) {
+                    BotStateStore.log("Không còn Tường phù hợp lượng Vàng/Dầu đang có.", LogLevel.INFO)
+                    break
+                }
+
+                val (wallCandidate, currency) = wallSelection
+                BotStateStore.log(
+                    "🧱 Chọn nâng Tường (giá ${wallCandidate.cost}, ${if (currency == CurrencyType.ELIXIR) "Dầu" else "Vàng"})",
+                    LogLevel.INFO,
+                )
+                ctx.tap(wallCandidate.tapPoint, delayAfter = false)
+                ctx.sleep(720L)
+
+                val confirmed = tapUpgradeActionAndConfirm(
+                    ctx = ctx,
+                    preferredCurrency = currency,
+                    isWall = true,
+                    beforeHome = currentHome,
+                )
+                if (confirmed) {
+                    BotStateStore.updateStats { it.copy(wallsUpgraded = it.wallsUpgraded + 1) }
+                    BotStateStore.log(
+                        "🧱 Đã nâng 1 ô Tường (#$i) bằng ${if (currency == CurrencyType.ELIXIR) "Dầu" else "Vàng"}!",
+                        LogLevel.SUCCESS,
+                    )
+                } else {
+                    BotStateStore.log("Dừng nâng Tường vì không đủ Vàng/Dầu hoặc không thấy nút xác nhận.", LogLevel.INFO)
+                    break
+                }
+
+                // Refresh live Gold/Elixir/Builders (sidebar stays right at the bottom on "Tường thành" for fast chaining!)
+                val refreshed = readHomeSnapshot(ctx) ?: break
+                currentHome = refreshed.first
+                currentBuilders = refreshed.second
+                BotStateStore.updateStats {
+                    it.copy(lastHomeResources = currentHome, lastBuilderStatus = currentBuilders)
                 }
             }
-
-            if (wallSelection == null) {
-                BotStateStore.log("Không còn Tường phù hợp lượng Vàng/Dầu đang có.", LogLevel.INFO)
+        } finally {
+            if (sidebarOpen) {
                 closeBuilderSidebar(ctx)
-                break
-            }
-
-            val (wallCandidate, currency) = wallSelection
-            BotStateStore.log(
-                "Cuối cùng -> Chọn nâng Tường (giá ${wallCandidate.cost}, ${if (currency == CurrencyType.ELIXIR) "Dầu" else "Vàng"})",
-                LogLevel.INFO,
-            )
-            ctx.tap(wallCandidate.tapPoint, delayAfter = false)
-            ctx.sleep(700L)
-
-            val confirmed = tapUpgradeActionAndConfirm(ctx, preferredCurrency = currency, isWall = true)
-            if (confirmed) {
-                BotStateStore.updateStats { it.copy(wallsUpgraded = it.wallsUpgraded + 1) }
-                BotStateStore.log(
-                    "Đã nâng 1 ô Tường bằng ${if (currency == CurrencyType.ELIXIR) "Dầu" else "Vàng"}!",
-                    LogLevel.SUCCESS,
-                )
-            } else {
-                BotStateStore.log("Dừng nâng Tường vì không đủ Vàng/Dầu hoặc không thấy nút xác nhận.", LogLevel.INFO)
-                ctx.tap(cal.dismissAreaPoint, delayAfter = false)
-                ctx.sleep(400L)
-                break
-            }
-
-            ctx.tap(cal.dismissAreaPoint, delayAfter = false)
-            ctx.sleep(420L)
-            val refreshed = readHomeSnapshot(ctx) ?: break
-            currentHome = refreshed.first
-            currentBuilders = refreshed.second
-            BotStateStore.updateStats {
-                it.copy(lastHomeResources = currentHome, lastBuilderStatus = currentBuilders)
             }
         }
         return currentHome to currentBuilders
     }
 
     /**
-     * Locates the bottom "Nâng cấp" / "Upgrade" button via OCR (respecting Gold vs Elixir for Walls),
-     * then verifies and taps the confirmation button in the modal — aborting if cost is red or Gems!
+     * Locates the bottom "Nâng cấp" / "Upgrade" button via OCR (respecting Gold vs Elixir for Walls
+     * and strictly ignoring Row-1 "Nâng cấp thêm" bulk-wall button!), then verifies and taps ONLY the
+     * real GREEN confirmation button in the modal — NEVER the yellow Gold Pass banner, gray Hammer,
+     * red unaffordable button, or Gems!
      */
     private suspend fun tapUpgradeActionAndConfirm(
         ctx: BotExecutionContext,
         preferredCurrency: CurrencyType,
         isWall: Boolean = false,
+        beforeHome: HomeResources? = null,
     ): Boolean {
         val cal = ctx.calibration
+        val scanRoi = if (isWall) wallBottomActionStripRoi else bottomActionStripRoi
         val actionTap = ctx.withFrame { frame ->
-            val ocr = ctx.ocrEngine.recognizeRoi(frame, bottomActionStripRoi, enhance = true)
+            val ocr = ctx.ocrEngine.recognizeRoi(frame, scanRoi, enhance = true)
             val upgradeButtons = ocr.lines.filter { line ->
                 val norm = ResourceParser.normalizeForMatch(line.text)
-                norm.contains("nang cap") || norm.contains("upgrade")
+                val isUpgradeLabel = norm.contains("nang cap") || norm.contains("upgrade")
+                val isBulkAddWall = norm.contains("them") || norm.contains("more") || norm.contains("hang") || norm.contains("row")
+                isUpgradeLabel && !isBulkAddWall
             }
             if (upgradeButtons.isEmpty()) {
                 null
             } else if (upgradeButtons.size == 1) {
                 upgradeButtons.first().center
             } else {
-                // Multiple Upgrade buttons (e.g. Wall Gold + Wall Elixir): match by currency icon color above label
+                // Multiple Upgrade buttons (e.g. Wall Gold on left + Wall Elixir on right):
+                // inspect the resource coin/droplet icon positioned directly above each "Nâng cấp" label!
                 upgradeButtons.firstOrNull { btn ->
                     val probeRect = NormRect(
-                        left = (btn.bounds.left - 0.01f).coerceIn(0f, 0.94f),
-                        top = (btn.bounds.top - 0.06f).coerceIn(0.68f, 0.92f),
-                        right = (btn.bounds.right + 0.02f).coerceIn(0.06f, 0.99f),
-                        bottom = btn.bounds.top.coerceAtLeast(0.70f),
+                        left = (btn.bounds.left - 0.015f).coerceIn(0f, 0.94f),
+                        top = (btn.bounds.top - 0.095f).coerceIn(0.76f, 0.92f),
+                        right = (btn.bounds.right + 0.025f).coerceIn(0.06f, 0.99f),
+                        bottom = (btn.bounds.top - 0.015f).coerceIn(0.78f, 0.94f),
                     ).normalized()
                     ImageAnalyzer.detectCurrencyForCost(frame, probeRect) == preferredCurrency
                 }?.center ?: if (isWall && preferredCurrency == CurrencyType.ELIXIR) {
@@ -426,49 +462,95 @@ class AutoUpgradeEngine {
                     upgradeButtons.minByOrNull { it.bounds.centerX }?.center
                 }
             }
-        } ?: if (isWall && preferredCurrency == CurrencyType.ELIXIR) {
-            cal.upgradeWallElixirButton
+        } ?: if (isWall) {
+            // Live-measured 2026 Wall button positions when Builder sidebar is open (left-shifted!)
+            if (preferredCurrency == CurrencyType.ELIXIR) NormPoint(0.387f, 0.880f) else NormPoint(0.299f, 0.880f)
         } else {
             cal.upgradeActionButton
         }
 
         ctx.tap(actionTap, delayAfter = false)
-        ctx.sleep(620L)
+        ctx.sleep(680L)
 
-        // Inspect confirmation modal before clicking so we NEVER click red unaffordable or Gem buttons!
+        // Inspect ONLY the bottom modal button strip (y 0.785..0.958, below yellow Gold Pass promo banner!)
+        // and require a REAL GREEN button (strictly rejecting gray Hammer / red price / Gems!).
         val confirmCheck = ctx.withFrame { frame ->
             val ocr = ctx.ocrEngine.recognizeRoi(frame, upgradeModalConfirmRoi, enhance = true)
             val costLines = ocr.lines.filter { line ->
                 val n = ResourceParser.parseResourceNumber(line.text)
                 n != null && n >= 100L && line.text.count { it.isLetter() } <= 2
             }
-            if (costLines.isEmpty()) {
-                // Fallback: look for explicit confirm text ("Xác nhận" / "OK" / "Nâng cấp")
-                val textBtn = ocr.lines.firstOrNull { line ->
-                    val norm = ResourceParser.normalizeForMatch(line.text)
-                    norm.contains("nang cap") || norm.contains("upgrade") || ResourceParser.isConfirmDialogButtonText(line.text)
-                }
-                return@withFrame Pair(true, textBtn?.center ?: cal.upgradeConfirmButton)
-            }
-            val safeCostBtn = costLines.firstOrNull { line ->
+            val greenSafeCost = costLines.firstOrNull { line ->
                 val cur = ImageAnalyzer.detectCurrencyForCost(frame, line.bounds)
                 val isRed = ImageAnalyzer.isCostTextRedUnaffordable(frame, line.bounds)
-                cur != CurrencyType.GEMS && !isRed
+                val isGreen = ImageAnalyzer.isGreenActionButton(frame, line.bounds)
+                cur != CurrencyType.GEMS && !isRed && isGreen
             }
-            if (safeCostBtn != null) {
-                Pair(true, safeCostBtn.center)
-            } else {
-                // Every visible price button in modal was red or Gems -> abort!
-                Pair(false, null)
+            if (greenSafeCost != null) {
+                return@withFrame Pair(true, greenSafeCost.center)
             }
-        } ?: Pair(true, cal.upgradeConfirmButton)
 
-        if (!confirmCheck.first || confirmCheck.second == null) {
+            // Fallback: green "Xác nhận" / "Nâng cấp" / "Confirm" / "OK" text button (rejecting gray Hammer "Búa"!)
+            val greenTextBtn = ocr.lines.firstOrNull { line ->
+                val norm = ResourceParser.normalizeForMatch(line.text)
+                val isHammer = norm.contains("bua") || norm.contains("hammer") || norm.contains("sach") || norm.contains("book")
+                val isConfirmText = norm.contains("xac nhan") ||
+                    norm.contains("nang cap") ||
+                    norm.contains("upgrade") ||
+                    ResourceParser.isConfirmDialogButtonText(line.text)
+                !isHammer && isConfirmText && ImageAnalyzer.isGreenActionButton(frame, line.bounds)
+            }
+            if (greenTextBtn != null) {
+                return@withFrame Pair(true, greenTextBtn.center)
+            }
+
+            // Check if a green circular checkmark confirmation popped up (some quick wall upgrades!)
+            val checkPt = ImageAnalyzer.findGreenCheckmarkButton(frame)
+            if (checkPt != null && checkPt.y >= 0.45f) {
+                return@withFrame Pair(true, checkPt)
+            }
+
+            // If there were visible price lines in the modal but NONE were green/affordable -> abort safely!
+            if (costLines.isNotEmpty()) {
+                return@withFrame Pair(false, null)
+            }
+
+            // For single Walls that upgraded immediately on tap (no modal opened), verify resource actually decreased!
+            if (isWall && beforeHome != null) {
+                val nowRes = ctx.screenDetector.readHomeResources(frame, cal)
+                val spent = (nowRes.gold in 1L until beforeHome.gold) ||
+                    (nowRes.elixir in 1L until beforeHome.elixir)
+                if (spent) {
+                    return@withFrame Pair(true, null)
+                }
+            }
+            Pair(false, null)
+        } ?: Pair(false, null)
+
+        if (!confirmCheck.first) {
             return false
         }
-        ctx.tap(confirmCheck.second!!, delayAfter = false)
-        ctx.sleep(700L)
+        confirmCheck.second?.let { tapPt ->
+            ctx.tap(tapPt, delayAfter = false)
+            ctx.sleep(700L)
+        }
         return true
+    }
+
+    private suspend fun scrollBuilderSidebarToBottomFast(ctx: BotExecutionContext) {
+        val roi = ctx.calibration.builderSuggestionsRoi
+        val x = roi.centerX
+        val fromY = (roi.bottom - 0.08f).coerceIn(0.65f, 0.84f)
+        val toY = (roi.top + 0.08f).coerceIn(0.12f, 0.24f)
+        repeat(3) {
+            ctx.ensureRunning()
+            ctx.swipe(
+                from = NormPoint(x, fromY),
+                to = NormPoint(x, toY),
+                durationMs = 190L,
+            )
+            ctx.sleep(420L)
+        }
     }
 
     private suspend fun scrollBuilderSidebarDown(ctx: BotExecutionContext) {
@@ -476,6 +558,16 @@ class AutoUpgradeEngine {
         ctx.swipe(
             from = NormPoint(roi.centerX, (roi.bottom - 0.10f).coerceIn(0.50f, 0.84f)),
             to = NormPoint(roi.centerX, (roi.top + 0.14f).coerceIn(0.14f, 0.40f)),
+            durationMs = 340L,
+        )
+        ctx.sleep(360L)
+    }
+
+    private suspend fun scrollBuilderSidebarUp(ctx: BotExecutionContext) {
+        val roi = ctx.calibration.builderSuggestionsRoi
+        ctx.swipe(
+            from = NormPoint(roi.centerX, (roi.top + 0.16f).coerceIn(0.16f, 0.36f)),
+            to = NormPoint(roi.centerX, (roi.bottom - 0.12f).coerceIn(0.58f, 0.82f)),
             durationMs = 340L,
         )
         ctx.sleep(360L)

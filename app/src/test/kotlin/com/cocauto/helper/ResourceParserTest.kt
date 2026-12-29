@@ -330,7 +330,7 @@ class ResourceParserTest {
         val thirdBuildingPick = ResourceParser.selectBestBuildingUpgrade(remainingCandidates, lowGoldHome, cfg)
         assertNull(thirdBuildingPick)
 
-        // LAST: with 60_000 Gold and 1 free builder, Walls (30_000 Gold) ARE upgraded!
+        // LAST: with 60_000 Gold and 692_607 Elixir (1 free builder), Walls (30_000) ARE upgraded using Elixir (higher pool)!
         val wallPick = ResourceParser.selectBestWallCandidate(
             candidates = remainingCandidates,
             home = lowGoldHome,
@@ -339,7 +339,47 @@ class ResourceParserTest {
         )
         assertNotNull(wallPick)
         assertEquals("Tường (x50)", wallPick?.first?.name)
-        assertEquals(CurrencyType.GOLD, wallPick?.second)
+        assertEquals(CurrencyType.ELIXIR, wallPick?.second)
+    }
+
+    @Test
+    fun parse2026WallCard_supportsTuongThanhAndElixirFallbackEvenWhenSidebarShowsGoldCoin() {
+        // Exact live 2026 CoC Builder sidebar row: "TƯỜNG THÀNH x 14" + "200 000" (Gold coin shown in sidebar)
+        val wallRows = listOf(
+            OcrTextLine("TƯỜNG THÀNH x 14", NormRect(0.73f, 0.610f, 0.85f, 0.632f)),
+            OcrTextLine("200 000", NormRect(0.87f, 0.642f, 0.94f, 0.664f)),
+            OcrTextLine("NHÀ CHÍNH", NormRect(0.73f, 0.720f, 0.84f, 0.742f)),
+            OcrTextLine("3ng", NormRect(0.90f, 0.720f, 0.94f, 0.742f)),
+            OcrTextLine("Cấp 10", NormRect(0.73f, 0.752f, 0.80f, 0.774f)),
+            OcrTextLine("3 500 000", NormRect(0.85f, 0.752f, 0.94f, 0.774f)),
+        )
+        val candidates = ResourceParser.parseUpgradeCandidates(
+            lines = wallRows,
+            currencyResolver = { CurrencyType.GOLD },
+            redCostResolver = { it.text.trim() == "200 000" }, // Gold coin turns red when Gold < 200K!
+        )
+        val wall = candidates.firstOrNull { it.isWall }
+        assertNotNull(wall)
+        assertEquals(200_000L, wall?.cost)
+
+        // Even with Gold = 50K (red Gold price in sidebar), Elixir = 3.8M MUST still upgrade Walls!
+        val lowGoldRichElixir = HomeResources(gold = 50_000L, elixir = 3_800_000L, darkElixir = 0L)
+        val cfg = AutoUpgradeConfig(
+            autoUpgradeWalls = true,
+            wallCurrencyMode = WallCurrencyMode.BOTH,
+            wallGoldThreshold = 50_000L,
+            wallElixirThreshold = 50_000L,
+            minKeepGold = 0L,
+            minKeepElixir = 0L,
+        )
+        val pick = ResourceParser.selectBestWallCandidate(
+            candidates = candidates,
+            home = lowGoldRichElixir,
+            builderStatus = BuilderStatus(freeBuilders = 1, totalBuilders = 4),
+            config = cfg,
+        )
+        assertNotNull(pick)
+        assertEquals(CurrencyType.ELIXIR, pick?.second)
     }
 
     @Test
