@@ -333,7 +333,7 @@ fun FarmTab(
             accentColor = ClashGold,
             badgeText = "$strategyLabel • ${home.maxBattleDurationSec}s",
             badgeColor = ClashGold,
-            initiallyExpanded = true,
+            initiallyExpanded = false,
         ) {
             SingleChoiceChipRow(
                 options = listOf(

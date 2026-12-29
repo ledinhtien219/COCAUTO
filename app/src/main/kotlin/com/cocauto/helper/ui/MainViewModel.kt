@@ -135,6 +135,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun applyQuickPreset(preset: com.cocauto.helper.model.QuickPreset) {
+        updateConfig { current ->
+            com.cocauto.helper.model.BotConfigPresets.applyPreset(current, preset)
+        }
+        BotStateStore.log("⚡ Đã áp dụng kịch bản: ${preset.shortLabel} — ${preset.description}", LogLevel.SUCCESS)
+    }
+
     fun updateConfig(transform: (BotConfig) -> BotConfig) {
         val updated = transform(BotStateStore.config.value)
         BotStateStore.updateConfig(updated)

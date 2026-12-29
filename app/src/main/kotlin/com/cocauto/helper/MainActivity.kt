@@ -353,6 +353,10 @@ class MainActivity : ComponentActivity() {
                         permissions = permSummary,
                         updateState = updateState,
                         onUpdateConfig = { viewModel.updateConfig(it) },
+                        onApplyQuickPreset = { preset ->
+                            viewModel.applyQuickPreset(preset)
+                            Toast.makeText(this@MainActivity, "Đã chọn: ${preset.shortLabel}", Toast.LENGTH_SHORT).show()
+                        },
                         onRunModeChange = { mode ->
                             viewModel.updateConfig { it.copy(runMode = mode) }
                         },

@@ -38,6 +38,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -51,10 +53,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cocauto.helper.model.BotConfig
+import com.cocauto.helper.model.BotConfigPresets
 import com.cocauto.helper.model.BotRunMode
 import com.cocauto.helper.model.BotRunStatus
 import com.cocauto.helper.model.BotRuntimeSnapshot
 import com.cocauto.helper.model.ControlBackendMode
+import com.cocauto.helper.model.QuickPreset
+import com.cocauto.helper.model.UpgradeFocusMode
 import com.cocauto.helper.ui.components.ExpandableSectionCard
 import com.cocauto.helper.ui.components.IntNumberField
 import com.cocauto.helper.ui.components.SectionCard
@@ -93,6 +98,7 @@ fun DashboardTab(
     permissions: PermissionSummary,
     updateState: UpdateUiState,
     onUpdateConfig: ((BotConfig) -> BotConfig) -> Unit,
+    onApplyQuickPreset: (QuickPreset) -> Unit = {},
     onRunModeChange: (BotRunMode) -> Unit,
     onStartOrToggle: () -> Unit,
     onStop: () -> Unit,
@@ -280,7 +286,15 @@ fun DashboardTab(
                 Spacer(modifier = Modifier.height(10.dp))
             }
 
-            // Compact live status strip (wraps neatly without truncating on any font scale!)
+            // Compact live status strip (reflects ACTUAL active config — no stale hardcoded labels!)
+            val activePreset = BotConfigPresets.detectActivePreset(config)
+            val upgradeFocus = BotConfigPresets.detectUpgradeFocusMode(config.upgrade)
+            val upgradePillText = BotConfigPresets.upgradeStatusPillText(config.upgrade)
+            val upgradePillColor = when (upgradeFocus) {
+                UpgradeFocusMode.WALLS_ONLY -> ClashEmerald
+                UpgradeFocusMode.OFF -> TextSecondary
+                else -> ClashGold
+            }
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -292,13 +306,17 @@ fun DashboardTab(
                     color = if (permissions.bridgeReady) ClashEmerald else ClashCrimson,
                     showDot = true,
                 )
+                if (config.runMode == BotRunMode.HOME_ONLY && !config.homeFarm.autoAttack) {
+                    StatusPill(text = "⚠️ Đang tắt đánh", color = ClashCrimson)
+                } else if (config.runMode != BotRunMode.BUILDER_BASE_ONLY) {
+                    StatusPill(
+                        text = if (config.homeFarm.attackWhenArmyReady) "Đủ quân là chiến" else "Có lọc nhà",
+                        color = if (config.homeFarm.attackWhenArmyReady) ClashSky else ClashGold,
+                    )
+                }
                 StatusPill(
-                    text = if (config.homeFarm.attackWhenArmyReady) "Đủ quân là chiến" else "Có lọc nhà",
-                    color = if (config.homeFarm.attackWhenArmyReady) ClashSky else ClashGold,
-                )
-                StatusPill(
-                    text = "Ngắn → Tường",
-                    color = ClashGold,
+                    text = upgradePillText,
+                    color = upgradePillColor,
                 )
                 if (config.questGem.enabled) {
                     val questCount = runtime.detectedQuests.size
@@ -315,61 +333,125 @@ fun DashboardTab(
                 }
             }
 
-            // Active Gem Quest #1 Target Card (live feedback when Gem Quest Radar identified a target!)
-            runtime.activeQuestTarget?.let { target ->
-                Spacer(modifier = Modifier.height(10.dp))
-                Card(
-                    onClick = onOpenQuestsTab,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0E2618)),
-                    border = BorderStroke(1.dp, ClashEmerald.copy(alpha = 0.50f)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "Mục tiêu #1: ${target.title}",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = ClashEmerald,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (target.gemReward > 0) {
-                                StatusPill(text = "+${target.gemReward} Gem", color = ClashGold)
+            // Active Gem Quest #1 Target Card (only shown when Gem Quest system is enabled!)
+            if (config.questGem.enabled || config.runMode == BotRunMode.QUEST_HUNTER) {
+                runtime.activeQuestTarget?.let { target ->
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Card(
+                        onClick = onOpenQuestsTab,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF0E2618)),
+                        border = BorderStroke(1.dp, ClashEmerald.copy(alpha = 0.50f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Mục tiêu #1: ${target.title}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = ClashEmerald,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (target.gemReward > 0) {
+                                    StatusPill(text = "+${target.gemReward} Gem", color = ClashGold)
+                                }
                             }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "${target.actionType.label} • Tiến độ ${target.currentProgress}/${target.targetProgress} (còn ${target.remaining} • ${target.progressPercent}%)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFD2F5DD),
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            LinearProgressIndicator(
+                                progress = { (target.progressPercent / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = ClashEmerald,
+                                trackColor = Color(0xFF1D3B28),
+                            )
                         }
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "${target.actionType.label} • Tiến độ ${target.currentProgress}/${target.targetProgress} (còn ${target.remaining} • ${target.progressPercent}%)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFD2F5DD),
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        LinearProgressIndicator(
-                            progress = { (target.progressPercent / 100f).coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth(),
-                            color = ClashEmerald,
-                            trackColor = Color(0xFF1D3B28),
-                        )
                     }
                 }
             }
 
+            // 1-TAP QUICK SCENARIO PRESETS — configures all 4 tabs cleanly in 1 tap!
             Spacer(modifier = Modifier.height(10.dp))
-            SettingGroupLabel("Chế độ chạy:")
-            SingleChoiceChipRow(
-                options = listOf(
-                    BotRunMode.HOME_ONLY to "Nhà Chính",
-                    BotRunMode.QUEST_HUNTER to "Cày Nhiệm vụ",
-                    BotRunMode.BUILDER_BASE_ONLY to "Nhà Thợ Xây",
-                    BotRunMode.ALTERNATE_BOTH to "Cả 2 làng",
-                ),
-                selected = config.runMode,
-                onSelect = onRunModeChange,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SettingGroupLabel(
+                    text = "Chọn nhanh 1 chạm (Kịch bản chạy):",
+                    modifier = Modifier.weight(1f),
+                )
+                StatusPill(
+                    text = activePreset?.shortLabel ?: "Tùy chỉnh",
+                    color = if (activePreset != null) ClashEmerald else ClashSky,
+                )
+            }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                QuickPreset.entries.forEach { preset ->
+                    val selected = activePreset == preset
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onApplyQuickPreset(preset) },
+                        label = {
+                            Text(
+                                text = preset.shortLabel,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            )
+                        },
+                        shape = RoundedCornerShape(11.dp),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = ClashEmerald.copy(alpha = 0.22f),
+                            selectedLabelColor = ClashEmerald,
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = selected,
+                            selectedBorderColor = ClashEmerald.copy(alpha = 0.70f),
+                        ),
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Card(
+                shape = RoundedCornerShape(10.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF111A24)),
+                border = BorderStroke(1.dp, ClashSky.copy(alpha = 0.28f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "✓ ${BotConfigPresets.activeScenarioSummary(config)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFD2E4F5),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                )
+            }
+
+            // Keep direct run-mode hook accessible cleanly if user switches raw run mode
+            if (activePreset == null) {
+                Spacer(modifier = Modifier.height(6.dp))
+                SettingGroupLabel("Chế độ làng (tùy chỉnh):")
+                SingleChoiceChipRow(
+                    options = listOf(
+                        BotRunMode.HOME_ONLY to "Nhà Chính",
+                        BotRunMode.QUEST_HUNTER to "Cày Nhiệm vụ",
+                        BotRunMode.BUILDER_BASE_ONLY to "Nhà Thợ Xây",
+                        BotRunMode.ALTERNATE_BOTH to "Cả 2 làng",
+                    ),
+                    selected = config.runMode,
+                    onSelect = onRunModeChange,
+                )
+            }
 
             Spacer(modifier = Modifier.height(12.dp))
             Row(

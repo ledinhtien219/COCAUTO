@@ -323,7 +323,7 @@ class AutoUpgradeEngine {
         var currentHome = initialHome
         var currentBuilders = initialBuilders
 
-        val maxLoops = cfg.maxWallsPerCycle.coerceIn(1, 20)
+        val maxLoops = cfg.maxWallsPerCycle.coerceIn(1, 30)
         for (i in 1..maxLoops) {
             if (currentBuilders.freeBuilders < 1) break
             // Quick pre-check before opening sidebar
