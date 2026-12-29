@@ -254,42 +254,43 @@ object DeployStrategyEngine {
             }
         }
 
-        // 3. PHASE 2 — Deploy HEROES & CLAN CASTLE (primary grass point + outer backup grass point
-        //    so a Hero NEVER fails to deploy on a red tile; once deployed, 2nd map tap is a harmless no-op!)
+        // 3. PHASE 2 — Deploy HEROES & CLAN CASTLE with EXACTLY ONE map tap each on guaranteed far-outer grass!
+        //    NEVER send a blind 2nd map tap (if Clan Castle or last Hero finishes on tap #1, CoC auto-selects
+        //    the adjacent Spell card and a 2nd tap would accidentally cast a Spell on outer grass!).
         if (heroCards.isNotEmpty() && primaryTroopPoints.isNotEmpty()) {
             ctx.ensureRunning()
             BotStateStore.setAction("Thả ${heroCards.size} Tướng / Quân Hội theo đội hình")
-            val backupGrass = planSmartTroopDropPoints(
-                strategy = cfg.deployStrategy,
-                calibration = cal,
-                focusedEdges = cfg.focusedEdges,
-                battleField = battleField,
-                pointsPerEdge = 6,
-                outwardOffset = 0.115f,
-            )
+            val safeHeroGrass = outerFlankBackupGrassPoints()
             val heroBatch = mutableListOf<NormTouchStep>()
             heroCards.forEachIndexed { idx, hero ->
-                val dropIdx = ((idx + 0.5f) * primaryTroopPoints.size / heroCards.size)
+                val dropIdx = ((idx + 0.5f) * safeHeroGrass.size / heroCards.size)
                     .toInt()
-                    .coerceIn(0, primaryTroopPoints.lastIndex)
-                val backupIdx = ((idx + 0.5f) * backupGrass.size / heroCards.size)
-                    .toInt()
-                    .coerceIn(0, backupGrass.lastIndex)
-                heroBatch.add(NormTouchStep(hero.tapPoint, holdMs = 45L, pauseAfterMs = 100L))
-                heroBatch.add(NormTouchStep(primaryTroopPoints[dropIdx], holdMs = 50L, pauseAfterMs = 75L))
-                heroBatch.add(NormTouchStep(backupGrass[backupIdx], holdMs = 50L, pauseAfterMs = 100L))
+                    .coerceIn(0, safeHeroGrass.lastIndex)
+                heroBatch.add(NormTouchStep(hero.tapPoint, holdMs = 45L, pauseAfterMs = 110L))
+                heroBatch.add(NormTouchStep(safeHeroGrass[dropIdx], holdMs = 50L, pauseAfterMs = 110L))
             }
             ctx.executeNormalizedBatch(heroBatch)
         }
 
-        // 4. PHASE 3 — Fast cleanup pass ONLY for leftover TROOPS using GUARANTEED far-outer grass flanks
-        //    (Spells are intentionally skipped so the bot never wastes spells!)
+        // 4. PHASE 3 — Zero-overtap cleanup for any leftover TROOPS using GUARANTEED far-outer grass flanks!
+        //    Checks live sky-blue card header BEFORE every single tap so the instant a card hits x0 and CoC
+        //    auto-selects a Spell card, ZERO extra map taps are ever sent!
         ctx.ensureRunning()
-        ctx.sleep(200L)
+        ctx.sleep(220L)
         val remainingTroops = scanAvailableCards(ctx).filter { it.kind == CardKind.TROOP }
         if (remainingTroops.isNotEmpty()) {
-            BotStateStore.setAction("Thả nốt ${remainingTroops.size} ô lính còn lại ra rìa cỏ ngoài")
-            deployTroopCardsBatch(ctx, remainingTroops, outerFlankBackupGrassPoints(), divisor = 1)
+            BotStateStore.setAction("Thả nốt ${remainingTroops.size} ô lính còn lại (khóa chống chạm phép)")
+            val flankPts = outerFlankBackupGrassPoints()
+            for ((idx, card) in remainingTroops.withIndex()) {
+                ctx.ensureRunning()
+                deployTroopCardOneByOneSafe(
+                    ctx = ctx,
+                    card = card,
+                    dropPoints = flankPts,
+                    startOffset = idx * 2,
+                    maxDrops = if (card.isVisualFallback) 14 else (card.count + 4).coerceIn(2, 16),
+                )
+            }
         }
 
         // 5. PHASE 4 — Trigger Hero Abilities after configured delay
@@ -302,8 +303,13 @@ object DeployStrategyEngine {
     }
 
     /**
-     * Fans troop cards evenly across the full drop arc (avoiding 1-tile Mortar clumping and
-     * preventing over-tapping small troop stacks).
+     * Fans troop cards evenly across the full drop arc with ZERO over-tapping into adjacent Spells:
+     * - Unknown-count visual fallback cards (`isVisualFallback`) or `x1` cards deploy strictly 1-by-1
+     *   checking live sky-blue header before every tap.
+     * - Small OCR stacks (`2..9`) fast-burst `unitsToDrop - 1` taps (leaving >= 1 unit so CoC CANNOT
+     *   auto-select a Spell mid-batch!) and finish the remaining unit(s) via live sky-blue verification.
+     * - Large stacks (`>= 10`) hold conservatively (~65% duration) so they never empty early mid-batch;
+     *   Phase 3 finishes any leftover units safely 1-by-1.
      */
     private suspend fun deployTroopCardsBatch(
         ctx: BotExecutionContext,
@@ -314,45 +320,100 @@ object DeployStrategyEngine {
         if (dropPoints.isEmpty() || cards.isEmpty()) return
         val safeDiv = divisor.coerceAtLeast(1)
 
-        val chunks = cards.chunked(3)
-        for ((chunkIdx, chunk) in chunks.withIndex()) {
+        for ((cardIdx, card) in cards.withIndex()) {
             ctx.ensureRunning()
-            val labelSummary = chunk.joinToString("+") { it.rawLabel.ifBlank { "x${it.count}" } }
-            BotStateStore.setAction("Thả lính nhóm ${chunkIdx + 1}/${chunks.size}: $labelSummary")
+            val label = card.rawLabel.ifBlank { "x${card.count}" }
+            BotStateStore.setAction("Thả lính ${cardIdx + 1}/${cards.size}: $label")
 
-            val batchSteps = mutableListOf<NormTouchStep>()
-            for (card in chunk) {
-                // Select exact troop card on bottom dock
+            // Double-check live frame: never tap a card that already turned gray or is purple!
+            val stillSkyBlue = ctx.withFrame { frame ->
+                ImageAnalyzer.isSkyBlueTroopCard(frame, card.tapPoint)
+            } ?: true
+            if (!stillSkyBlue) continue
+
+            if (card.isVisualFallback || card.count <= 1) {
+                deployTroopCardOneByOneSafe(
+                    ctx = ctx,
+                    card = card,
+                    dropPoints = dropPoints,
+                    startOffset = cardIdx * 2,
+                    maxDrops = if (card.isVisualFallback) 12 else 2,
+                )
+                continue
+            }
+
+            val unitsToDrop = ((card.count + safeDiv - 1) / safeDiv).coerceIn(1, card.count.coerceAtMost(80))
+            if (unitsToDrop >= 10) {
+                // Conservative ~65% hold burst so CoC NEVER empties the stack mid-batch & auto-selects a Spell!
+                val batchSteps = mutableListOf<NormTouchStep>()
                 batchSteps.add(NormTouchStep(card.tapPoint, holdMs = 45L, pauseAfterMs = 95L))
+                val spots = (unitsToDrop / 5).coerceIn(4, minOf(8, dropPoints.size))
+                val unitsPerSpot = (unitsToDrop.toFloat() / spots).coerceAtLeast(1.5f)
+                val holdMs = (unitsPerSpot * 48f).toLong().coerceIn(130L, 330L)
+                for (s in 0 until spots) {
+                    val idx = if (spots == 1) {
+                        dropPoints.size / 2
+                    } else {
+                        ((s.toFloat() / (spots - 1)) * dropPoints.lastIndex).toInt().coerceIn(0, dropPoints.lastIndex)
+                    }
+                    batchSteps.add(NormTouchStep(dropPoints[idx], holdMs = holdMs, pauseAfterMs = 28L))
+                }
+                ctx.executeNormalizedBatch(batchSteps)
+            } else {
+                // Small OCR stack (2..9): fast-drop (unitsToDrop - 1) leaving >= 1 unit so CoC stays locked
+                // on this Troop card, then safely finish the last unit(s) 1-by-1 with sky-blue verification!
+                val safeFastCount = (unitsToDrop - 1).coerceAtLeast(1)
+                val batchSteps = mutableListOf<NormTouchStep>()
+                batchSteps.add(NormTouchStep(card.tapPoint, holdMs = 45L, pauseAfterMs = 95L))
+                for (t in 0 until safeFastCount) {
+                    val idx = if (unitsToDrop <= 1) {
+                        dropPoints.size / 2
+                    } else {
+                        ((t.toFloat() / (unitsToDrop - 1)) * dropPoints.lastIndex).toInt().coerceIn(0, dropPoints.lastIndex)
+                    }
+                    batchSteps.add(NormTouchStep(dropPoints[idx], holdMs = 45L, pauseAfterMs = 65L))
+                }
+                ctx.executeNormalizedBatch(batchSteps)
 
-                val unitsToDrop = ((card.count + safeDiv - 1) / safeDiv).coerceIn(1, 80)
-                if (unitsToDrop >= 10) {
-                    // Fan smoothly across 6..10 well-spaced grass points with tuned holds
-                    val spots = (unitsToDrop / 4).coerceIn(5, minOf(10, dropPoints.size))
-                    val unitsPerSpot = (unitsToDrop.toFloat() / spots).coerceAtLeast(2f)
-                    // CoC spawns ~1 troop per 65ms while holding with 50ms heartbeats
-                    val holdMs = (unitsPerSpot * 72f).toLong().coerceIn(210L, 480L)
-                    for (s in 0 until spots) {
-                        val idx = if (spots == 1) {
-                            dropPoints.size / 2
-                        } else {
-                            ((s.toFloat() / (spots - 1)) * (dropPoints.lastIndex)).toInt().coerceIn(0, dropPoints.lastIndex)
-                        }
-                        batchSteps.add(NormTouchStep(dropPoints[idx], holdMs = holdMs, pauseAfterMs = 28L))
-                    }
-                } else {
-                    // Small stacks (1..9): crisp individual taps evenly spread across the whole drop line!
-                    for (t in 0 until unitsToDrop) {
-                        val idx = if (unitsToDrop == 1) {
-                            dropPoints.size / 2
-                        } else {
-                            ((t.toFloat() / (unitsToDrop - 1)) * dropPoints.lastIndex).toInt().coerceIn(0, dropPoints.lastIndex)
-                        }
-                        batchSteps.add(NormTouchStep(dropPoints[idx], holdMs = 45L, pauseAfterMs = 65L))
-                    }
+                if (safeDiv == 1) {
+                    deployTroopCardOneByOneSafe(
+                        ctx = ctx,
+                        card = card,
+                        dropPoints = dropPoints,
+                        startOffset = dropPoints.lastIndex,
+                        maxDrops = 3,
+                    )
                 }
             }
-            ctx.executeNormalizedBatch(batchSteps)
+        }
+    }
+
+    /**
+     * Drops a single Troop card strictly 1 unit per frame check, verifying the card header is STILL
+     * sky-blue before EVERY tap. Guarantees 0% chance of CoC's auto-select-next-card casting a Spell!
+     */
+    private suspend fun deployTroopCardOneByOneSafe(
+        ctx: BotExecutionContext,
+        card: DetectedTroopCard,
+        dropPoints: List<NormPoint>,
+        startOffset: Int,
+        maxDrops: Int,
+    ) {
+        if (dropPoints.isEmpty()) return
+        for (i in 0 until maxDrops.coerceIn(1, 20)) {
+            ctx.ensureRunning()
+            val activeSkyBlue = ctx.withFrame { frame ->
+                ImageAnalyzer.isSkyBlueTroopCard(frame, card.tapPoint)
+            } ?: false
+            if (!activeSkyBlue) break
+
+            val targetPt = dropPoints[(startOffset + i) % dropPoints.size]
+            ctx.executeNormalizedBatch(
+                listOf(
+                    NormTouchStep(card.tapPoint, holdMs = 45L, pauseAfterMs = 90L),
+                    NormTouchStep(targetPt, holdMs = 45L, pauseAfterMs = 85L),
+                ),
+            )
         }
     }
 
@@ -408,19 +469,31 @@ object DeployStrategyEngine {
         val dropPoints = planSmartTroopDropPoints(cfg.deployStrategy, cal, cfg.focusedEdges, battleField, pointsPerEdge = 6)
         for (slot in troopSlots) {
             ctx.ensureRunning()
-            ctx.tap(cal.troopSlotPoint(slot, totalBarSlots), delayAfter = false)
-            ctx.sleep(120L)
-            val batch = dropPoints.map { NormTouchStep(it, holdMs = 160L, pauseAfterMs = 35L) }
-            ctx.executeNormalizedBatch(batch)
+            val slotPt = cal.troopSlotPoint(slot, totalBarSlots)
+            // Strictly verify sky-blue Troop header — NEVER tap purple Spell slots!
+            val isTroopSlot = ctx.withFrame { frame -> ImageAnalyzer.isSkyBlueTroopCard(frame, slotPt) } ?: false
+            if (!isTroopSlot) continue
+            deployTroopCardOneByOneSafe(
+                ctx = ctx,
+                card = DetectedTroopCard(slotPt, count = 1, isVisualFallback = true, kind = CardKind.TROOP),
+                dropPoints = dropPoints,
+                startOffset = slot * 2,
+                maxDrops = 10,
+            )
         }
 
-        // Drop configured Hero slots cleanly (1 tap each; Spells are intentionally skipped!)
+        // Drop configured Hero slots cleanly (strictly 1 tap each, skipping any purple Spell slot!)
         for (heroSlot in cfg.heroSlotIndices.sorted()) {
             ctx.ensureRunning()
             val slotPt = cal.troopSlotPoint(heroSlot, totalBarSlots)
+            val isSpell = ctx.withFrame { frame ->
+                val c = ImageAnalyzer.inspectBattleCardColors(frame, slotPt)
+                c.looksLikePurpleSpellHeader || c.purpleSpellVotes >= 10
+            } ?: false
+            if (isSpell) continue
             ctx.tap(slotPt, delayAfter = false)
             ctx.sleep(100L)
-            ctx.tap(dropPoints.firstOrNull() ?: cal.deployLeft, delayAfter = false)
+            ctx.tap(outerFlankBackupGrassPoints().first(), delayAfter = false)
             ctx.sleep(120L)
         }
     }

@@ -125,4 +125,37 @@ class AutoTroopBarDetectorTest {
         assertEquals(1, classified.count { it.kind == CardKind.SPELL })
         assertEquals(SpellStyle.TROOP_SUPPORT, classified.first { it.kind == CardKind.SPELL }.spellStyle)
     }
+
+    @Test
+    fun classifyDetectedCards_recognizesMinionPrinceAsHeroAndKeepsFallbackTroopCountSafe() {
+        // Mirrors real live screenshot bar: WB(x2), Archer(x6), PEKKA(visual fallback), MinionPrince(visual purple bg), Rage(x2), Heal(x1), Poison(x1)
+        val raw = listOf(
+            DetectedTroopCard(NormPoint(0.24f, 0.91f), count = 1, isVisualFallback = true, rawLabel = "Tướng"), // PEKKA missed OCR
+            DetectedTroopCard(NormPoint(0.31f, 0.91f), count = 2, isVisualFallback = false, rawLabel = "x2"),
+            DetectedTroopCard(NormPoint(0.38f, 0.91f), count = 6, isVisualFallback = false, rawLabel = "x6"),
+            DetectedTroopCard(NormPoint(0.50f, 0.91f), count = 1, isVisualFallback = true, rawLabel = "Tướng"), // Minion Prince (high-sat hero bg)
+            DetectedTroopCard(NormPoint(0.57f, 0.91f), count = 2, isVisualFallback = false, rawLabel = "x2"), // Rage
+            DetectedTroopCard(NormPoint(0.63f, 0.91f), count = 1, isVisualFallback = true, rawLabel = "Tướng"), // Heal missed OCR (still SPELL!)
+            DetectedTroopCard(NormPoint(0.70f, 0.91f), count = 1, isVisualFallback = false, rawLabel = "x1"), // Poison
+        )
+
+        val classified = AutoTroopBarDetector.classifyDetectedCards(raw) { card ->
+            when {
+                card.tapPoint.x < 0.42f -> CardHeaderColorStats(blueTroopVotes = 40, purpleSpellVotes = 0)
+                card.tapPoint.x < 0.54f -> CardHeaderColorStats(blueTroopVotes = 0, purpleSpellVotes = 40, highSatHeroVotes = 14) // Minion Prince
+                else -> CardHeaderColorStats(blueTroopVotes = 0, purpleSpellVotes = 55, highSatHeroVotes = 0) // Rage / Heal / Poison
+            }
+        }
+
+        // Visual fallback PEKKA must stay count=1 (never fake count=8 that leaks into spells!)
+        assertEquals(CardKind.TROOP, classified[0].kind)
+        assertEquals(1, classified[0].count)
+        assertTrue(classified[0].isVisualFallback)
+
+        // Minion Prince (visual, no xN, strictly left of OCR Spells) -> HERO
+        assertEquals(CardKind.HERO, classified[3].kind)
+
+        // All 3 Spells -> SPELL (100% skipped by DeployStrategyEngine!)
+        assertEquals(3, classified.count { it.kind == CardKind.SPELL })
+    }
 }

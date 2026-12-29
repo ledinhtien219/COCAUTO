@@ -142,16 +142,19 @@ object AutoTroopBarDetector {
                     }
 
                     clearlySkyBlueTroop -> {
+                        // NEVER fabricate fake count=8 when OCR missed the count (causes over-tapping into Spells
+                        // via CoC's auto-select-next-card!). Keep count=1 + isVisualFallback=true so
+                        // DeployStrategyEngine deploys it safely 1-by-1 while its sky-blue header stays active!
                         card.copy(
-                            count = if (card.count <= 1) 8 else card.count,
+                            count = card.count.coerceAtLeast(1),
                             kind = CardKind.TROOP,
-                            rawLabel = if (card.rawLabel == "Tướng" || card.rawLabel.isBlank()) "x${if (card.count <= 1) 8 else card.count}" else card.rawLabel,
+                            rawLabel = if (card.rawLabel == "Tướng" || card.rawLabel.isBlank()) "lính" else card.rawLabel,
                         )
                     }
 
                     else -> {
                         card.copy(
-                            count = 1, // Heroes & Clan Castle are ALWAYS dropped with 1 crisp pass!
+                            count = 1, // Heroes & Clan Castle are ALWAYS dropped with 1 crisp tap!
                             kind = CardKind.HERO,
                             rawLabel = if (card.rawLabel == "card" || card.rawLabel.isBlank()) "Tướng" else card.rawLabel,
                         )

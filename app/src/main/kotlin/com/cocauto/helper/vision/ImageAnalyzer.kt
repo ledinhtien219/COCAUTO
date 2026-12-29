@@ -30,21 +30,22 @@ data class CardHeaderColorStats(
     val blueTroopVotes: Int = 0,
     val purpleSpellVotes: Int = 0,
     val goldHeaderVotes: Int = 0,
+    val highSatHeroVotes: Int = 0,
     val yellowHealVotes: Int = 0,
     val magentaRageVotes: Int = 0,
     val cyanOffensiveVotes: Int = 0,
     val greenJumpVotes: Int = 0,
 ) {
     /**
-     * Spell cards have a clean solid purple/violet top header strip (~50/84 purple, 0 gold).
-     * Hero cards (e.g. Barbarian King) have a purple-blue portrait background behind a golden
-     * crown/face in the header strip (~27 purple, ~45 gold), so requiring purple > gold cleanly
-     * separates Spells from Heroes with zero ambiguity!
+     * Spell cards have a flat lavender-indigo top header strip (~50/84 purple at S ≈ 0.55..0.68, 0 gold, 0 high-sat).
+     * Hero cards have either golden crown/face pixels (King/Queen/Warden: gold > 8) OR electric high-saturation
+     * hero backdrop pixels (Minion Prince: S >= 0.76, highSatHeroVotes >= 6) — cleanly separating ALL Heroes from ALL Spells!
      */
     val looksLikePurpleSpellHeader: Boolean
         get() = purpleSpellVotes >= 10 &&
             purpleSpellVotes > blueTroopVotes &&
             goldHeaderVotes <= 8 &&
+            highSatHeroVotes < 6 &&
             purpleSpellVotes >= goldHeaderVotes * 2
     val looksLikeSupportPotion: Boolean
         get() = (yellowHealVotes >= 5 || magentaRageVotes >= 6 || greenJumpVotes >= 6) &&
@@ -702,6 +703,7 @@ object ImageAnalyzer {
         var blueHeader = 0
         var purpleHeader = 0
         var goldHeader = 0
+        var highSatHeroHeader = 0
         var yellowPotion = 0
         var magentaPotion = 0
         var cyanPotion = 0
@@ -714,7 +716,7 @@ object ImageAnalyzer {
         //    - Bright cyan header for Clan Castle (HSV H ≈ 184..194, measured 188.1°)
         val headerRect = NormRect(
             left = (cardCenter.x - 0.025f).coerceIn(0.01f, 0.95f),
-            top = 0.824f,
+            top = 0.818f,
             right = (cardCenter.x + 0.025f).coerceIn(0.05f, 0.99f),
             bottom = 0.856f,
         ).normalized()
@@ -731,6 +733,9 @@ object ImageAnalyzer {
                 Color.colorToHSV(frame.getPixel(x, y), hsv)
                 val h = hsv[0]; val s = hsv[1]; val v = hsv[2]
                 if (s >= 0.34f && v >= 0.28f) {
+                    if (h in 210f..285f && s >= 0.76f && v >= 0.40f) {
+                        highSatHeroHeader++
+                    }
                     when {
                         h in 196f..228f -> blueHeader++
                         h in 236f..322f -> purpleHeader++
@@ -767,11 +772,21 @@ object ImageAnalyzer {
             blueTroopVotes = blueHeader,
             purpleSpellVotes = purpleHeader,
             goldHeaderVotes = goldHeader,
+            highSatHeroVotes = highSatHeroHeader,
             yellowHealVotes = yellowPotion,
             magentaRageVotes = magentaPotion,
             cyanOffensiveVotes = cyanPotion,
             greenJumpVotes = greenPotion,
         )
+    }
+
+    /**
+     * Ultra-fast (<0.1ms) check verifying whether the battle dock slot at [cardCenter] is STILL an
+     * active un-deployed sky-blue Troop card (false the instant it hits x0 gray, or on any Spell/Hero!).
+     */
+    fun isSkyBlueTroopCard(frame: Bitmap, cardCenter: NormPoint): Boolean {
+        val stats = inspectBattleCardColors(frame, cardCenter)
+        return stats.blueTroopVotes >= 8 && stats.purpleSpellVotes < 6
     }
 
     /**
