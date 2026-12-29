@@ -335,7 +335,7 @@ class ScreenStateDetector(
             bottom = (pt.y + 0.045f).coerceIn(0.08f, 0.995f),
         ).normalized()
         val ocr = ocrEngine.recognizeRoi(frame, labRoi, enhance = true)
-        return ResourceParser.parseBuilderStatus(ocr.fullText) ?: BuilderStatus()
+        return ResourceParser.parseStrictLabStatus(ocr.lines) ?: BuilderStatus()
     }
 
     suspend fun readEnemyLoot(frame: Bitmap, calibration: CalibrationProfile): LootReading {

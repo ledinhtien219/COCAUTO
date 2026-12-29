@@ -204,12 +204,14 @@ class ResourceParserTest {
             OcrTextLine("0/2 1/1", NormRect(0.85f, 0.74f, 0.95f, 0.79f)),
         )
         assertEquals(BuilderStatus(0, 2), ResourceParser.parseStrictBuilderStatus(mergedLine))
+        assertEquals(BuilderStatus(1, 1), ResourceParser.parseStrictLabStatus(mergedLine))
 
         val separateLines = listOf(
-            OcrTextLine("1/1", NormRect(0.91f, 0.74f, 0.95f, 0.79f)),
-            OcrTextLine("0/2", NormRect(0.86f, 0.74f, 0.90f, 0.79f)),
+            OcrTextLine("1/2", NormRect(0.91f, 0.74f, 0.95f, 0.79f)),
+            OcrTextLine("2/4", NormRect(0.86f, 0.74f, 0.90f, 0.79f)),
         )
-        assertEquals(BuilderStatus(0, 2), ResourceParser.parseStrictBuilderStatus(separateLines))
+        assertEquals(BuilderStatus(2, 4), ResourceParser.parseStrictBuilderStatus(separateLines))
+        assertEquals(BuilderStatus(1, 2), ResourceParser.parseStrictLabStatus(separateLines))
     }
 
     @Test

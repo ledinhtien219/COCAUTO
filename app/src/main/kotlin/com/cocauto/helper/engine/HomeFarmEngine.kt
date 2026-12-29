@@ -57,12 +57,28 @@ class HomeFarmEngine {
         }
 
         if (cfg.collectLootCart) {
-            val lootSteps = listOf(
-                NormTouchStep(ctx.calibration.lootCartPoint, holdMs = 40L, pauseAfterMs = 260L),
-                NormTouchStep(NormPoint(0.50f, 0.72f), holdMs = 40L, pauseAfterMs = 150L),
-                NormTouchStep(ctx.calibration.dismissAreaPoint, holdMs = 35L, pauseAfterMs = 50L),
-            )
-            ctx.executeNormalizedBatch(lootSteps)
+            // Tap Loot Cart area and verify via OCR that a genuine green "Thu thập" / "Collect" dialog opened
+            // before tapping — avoids blindly clicking village buildings when no Loot Cart is present!
+            ctx.tap(ctx.calibration.lootCartPoint, delayAfter = false)
+            ctx.sleep(480L)
+            val collectBtn = ctx.withFrame { frame ->
+                val dlg = ctx.ocrEngine.recognizeRoi(
+                    frame,
+                    com.cocauto.helper.model.NormRect(0.20f, 0.18f, 0.80f, 0.86f),
+                    enhance = true,
+                )
+                dlg.lines.firstOrNull { line ->
+                    ResourceParser.isCollectTreasuryButtonText(line.text) &&
+                        ImageAnalyzer.isGreenActionButton(frame, line.bounds)
+                }?.center
+            }
+            if (collectBtn != null) {
+                ctx.tap(collectBtn, delayAfter = false)
+                ctx.sleep(420L)
+                BotStateStore.log("🛒 Đã thu hoạch Xe cướp (Loot Cart)!", LogLevel.SUCCESS)
+            }
+            ctx.tap(ctx.calibration.dismissAreaPoint, delayAfter = false)
+            ctx.sleep(160L)
         }
     }
 
@@ -293,7 +309,7 @@ class HomeFarmEngine {
                 val quickLoot = fastPair?.second ?: scoutAnalysis.preParsedLoot ?: LootReading()
                 if (liveCards.isEmpty()) {
                     BotStateStore.log("Không thấy quân trên thanh thả lính — quay về làng chờ có quân.", LogLevel.WARN)
-                    ctx.tap(latestCal.endBattleButton, delayAfter = false)
+                    tapDynamicEndBattleButton(ctx)
                     ctx.sleep(900L)
                     return null
                 }
@@ -341,7 +357,7 @@ class HomeFarmEngine {
                     loot
                 } else {
                     BotStateStore.log("Đạt $maxNexts lượt Next không đạt ngưỡng — quay về nhà chính.", LogLevel.INFO)
-                    ctx.tap(latestCal.endBattleButton, delayAfter = false)
+                    tapDynamicEndBattleButton(ctx)
                     ctx.sleep(900L)
                     null
                 }
@@ -469,9 +485,7 @@ class HomeFarmEngine {
         recordAttackSuccess(targetLoot)
     }
 
-    private suspend fun triggerSurrenderAndReturn(ctx: BotExecutionContext) {
-        val cal = ctx.calibration
-        // Dynamically locate "Kết thúc Trận chiến" / "Đầu hàng" / "End Battle" via OCR so notch/aspect shifts NEVER miss!
+    private suspend fun tapDynamicEndBattleButton(ctx: BotExecutionContext) {
         val dynamicEndTap = ctx.withFrame { frame ->
             val endOcr = ctx.ocrEngine.recognizeRoi(
                 frame,
@@ -481,6 +495,12 @@ class HomeFarmEngine {
             endOcr.lines.firstOrNull { ResourceParser.isEndBattleText(it.text) }?.center
         } ?: NormPoint(0.102f, 0.695f)
         ctx.tap(dynamicEndTap, delayAfter = false)
+    }
+
+    private suspend fun triggerSurrenderAndReturn(ctx: BotExecutionContext) {
+        val cal = ctx.calibration
+        // Dynamically locate "Kết thúc Trận chiến" / "Đầu hàng" / "End Battle" via OCR so notch/aspect shifts NEVER miss!
+        tapDynamicEndBattleButton(ctx)
         ctx.sleep(550L)
 
         // Dynamically locate "Okay" / "Đồng ý" / "OK" button in surrender confirmation dialog via OCR

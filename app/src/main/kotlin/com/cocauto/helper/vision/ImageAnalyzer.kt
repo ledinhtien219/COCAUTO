@@ -149,49 +149,40 @@ object ImageAnalyzer {
     ): Int {
         if (frame.isRecycled || frame.width < 100 || frame.height < 100) return 0
         val norm = barRoi.normalized()
-        // Sample the bar interior excluding the rightmost ~16% icon area
+        // Sample the full bar interior excluding the rightmost ~16% coin/droplet icon, scanning 14 vertical rows
+        // across [top - 0.010 .. bottom + 0.004] so white overlaid digits ("6 000 000") NEVER reduce a 100% bar to 50%!
         val leftPx = (norm.left * frame.width).toInt().coerceIn(0, frame.width - 2)
         val rightPx = ((norm.left + norm.width * 0.84f) * frame.width).toInt().coerceIn(leftPx + 4, frame.width - 1)
-        val topPx = (norm.top * frame.height).toInt().coerceIn(0, frame.height - 2)
-        val bottomPx = (norm.bottom * frame.height).toInt().coerceIn(topPx + 4, frame.height - 1)
-        val barH = bottomPx - topPx
+        val topPx = ((norm.top - 0.010f).coerceIn(0f, 0.96f) * frame.height).toInt().coerceIn(0, frame.height - 2)
+        val bottomPx = ((norm.bottom + 0.004f).coerceIn(0.02f, 0.99f) * frame.height).toInt().coerceIn(topPx + 4, frame.height - 1)
 
-        // Sample upper & lower strips to avoid white outline text numbers in the vertical center
-        val sampleRows = listOf(
-            (topPx + barH * 0.20f).toInt().coerceIn(topPx, bottomPx),
-            (topPx + barH * 0.28f).toInt().coerceIn(topPx, bottomPx),
-            (topPx + barH * 0.76f).toInt().coerceIn(topPx, bottomPx),
-            (topPx + barH * 0.84f).toInt().coerceIn(topPx, bottomPx),
-        )
-
-        val cols = 28
+        val cols = 32
+        val rows = 14
         val hsv = FloatArray(3)
         var filledCols = 0
 
         for (c in 0 until cols) {
             val x = (leftPx + ((rightPx - leftPx) * (c + 0.5f) / cols)).toInt().coerceIn(0, frame.width - 1)
-            var matchedInCol = false
-            for (y in sampleRows) {
+            var colHits = 0
+            for (r in 0 until rows) {
+                val y = (topPx + ((bottomPx - topPx) * (r + 0.5f) / rows)).toInt().coerceIn(0, frame.height - 1)
                 Color.colorToHSV(frame.getPixel(x, y), hsv)
                 val h = hsv[0]
                 val s = hsv[1]
                 val v = hsv[2]
                 val isFilled = when (currency) {
-                    CurrencyType.GOLD -> h in 30f..62f && s >= 0.48f && v >= 0.55f
-                    CurrencyType.ELIXIR -> h in 275f..338f && s >= 0.42f && v >= 0.42f
-                    CurrencyType.DARK_ELIXIR -> h in 205f..285f && s >= 0.18f && v in 0.16f..0.48f
+                    CurrencyType.GOLD -> h in 32f..58f && s >= 0.48f && v >= 0.55f
+                    CurrencyType.ELIXIR -> h in 282f..332f && s >= 0.42f && v >= 0.42f
+                    CurrencyType.DARK_ELIXIR -> h in 215f..285f && s >= 0.16f && v in 0.12f..0.45f
                     CurrencyType.GEMS -> false
                     CurrencyType.UNKNOWN -> s >= 0.45f && v >= 0.50f
                 }
-                if (isFilled) {
-                    matchedInCol = true
-                    break
-                }
+                if (isFilled) colHits++
             }
-            if (matchedInCol) filledCols++
+            if (colHits >= 2) filledCols++
         }
 
-        return ((filledCols * 100f) / cols).toInt().coerceIn(0, 100)
+        return kotlin.math.round(filledCols * 100f / cols).toInt().coerceIn(0, 100)
     }
 
     /**

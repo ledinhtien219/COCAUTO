@@ -269,8 +269,8 @@ class AutoUpgradeEngine {
     }
 
     /**
-     * Scans up to 3 pages of the Builder sidebar so SHORTEST_TIME_FIRST truly picks the shortest-duration
-     * affordable building across the entire list (not just the top 3 visible cards).
+     * Scans up to 6 pages of the Builder sidebar so SHORTEST_TIME_FIRST / CHEAPEST_FIRST truly picks
+     * the best affordable building across the full TH8–TH17 list (not just the top 3 pages!).
      * Returns Triple(bestCandidate, targetPageIndex, currentPageIndexAtEndOfScan).
      */
     private suspend fun scanMultiPageBestBuilding(
@@ -278,7 +278,7 @@ class AutoUpgradeEngine {
         homeRes: HomeResources,
     ): Triple<com.cocauto.helper.model.UpgradeCandidate, Int, Int>? {
         val cfg = ctx.config.upgrade
-        val maxPages = 3
+        val maxPages = 6
         val allPagesCandidates = mutableListOf<Pair<Int, com.cocauto.helper.model.UpgradeCandidate>>()
         var lastPageSignature = ""
         var currentPage = 0
@@ -496,6 +496,8 @@ class AutoUpgradeEngine {
                 val isHammer = norm.contains("bua") || norm.contains("hammer") || norm.contains("sach") || norm.contains("book")
                 val isConfirmText = norm.contains("xac nhan") ||
                     norm.contains("nang cap") ||
+                    norm.contains("nghien cuu") ||
+                    norm.contains("research") ||
                     norm.contains("upgrade") ||
                     ResourceParser.isConfirmDialogButtonText(line.text)
                 !isHammer && isConfirmText && ImageAnalyzer.isGreenActionButton(frame, line.bounds)
@@ -601,24 +603,79 @@ class AutoUpgradeEngine {
         ctx.tap(cal.labShortcutPoint, delayAfter = false)
         ctx.sleep(750L)
 
-        val candidates = scanUpgradeDrawer(ctx, cal.labMenuRoi)
-        val best = ResourceParser.selectBestLabUpgrade(candidates, homeRes, cfg)
+        // 2026 CoC opens Laboratory inside the right-hand sidebar (`builderSuggestionsRoi`), spanning multiple pages!
+        // Scan up to 4 sidebar pages first; fall back to classic center `labMenuRoi` ONLY if sidebar yielded 0 rows.
+        val allPagesCandidates = mutableListOf<Pair<Int, com.cocauto.helper.model.UpgradeCandidate>>()
+        var lastSig = ""
+        var currentPage = 0
+        for (page in 0 until 4) {
+            currentPage = page
+            val pageItems = scanUpgradeDrawer(ctx, cal.builderSuggestionsRoi)
+            val sig = pageItems.joinToString("|") { "${it.name}:${it.cost}" }
+            if (page > 0 && (pageItems.isEmpty() || sig == lastSig)) break
+            lastSig = sig
+            for (item in pageItems) {
+                allPagesCandidates.add(page to item)
+            }
+            if (page < 3) {
+                scrollBuilderSidebarDown(ctx)
+            }
+        }
+
+        val usedClassicModal = allPagesCandidates.isEmpty()
+        val deduped: List<Pair<Int, com.cocauto.helper.model.UpgradeCandidate>> = if (usedClassicModal) {
+            scanUpgradeDrawer(ctx, cal.labMenuRoi).map { 0 to it }
+        } else {
+            val seen = mutableSetOf<String>()
+            allPagesCandidates.filter { (_, item) ->
+                seen.add("${ResourceParser.normalizeForMatch(item.name)}#${item.cost}")
+            }
+        }
+
+        val best = ResourceParser.selectBestLabUpgrade(deduped.map { it.second }, homeRes, cfg)
         if (best == null) {
             BotStateStore.log("Lab đang bận hoặc chưa có lính/phép đủ tài nguyên theo bộ lọc.", LogLevel.INFO)
             closeBuilderSidebar(ctx)
             return
         }
 
-        BotStateStore.log("Bắt đầu nâng Lab: ${best.name} (giá ~${best.cost})", LogLevel.INFO)
-        ctx.tap(best.tapPoint, delayAfter = false)
-        ctx.sleep(700L)
-        ctx.tap(cal.labStartButton, delayAfter = false)
-        ctx.sleep(650L)
-        ctx.tap(cal.dismissAreaPoint, delayAfter = false)
-        ctx.sleep(400L)
+        val bestPage = deduped.firstOrNull { it.second === best }?.first ?: currentPage
+        val finalLabTarget = if (usedClassicModal || bestPage == currentPage) {
+            best
+        } else {
+            closeBuilderSidebar(ctx)
+            ctx.tap(cal.labShortcutPoint, delayAfter = false)
+            ctx.sleep(620L)
+            for (p in 0 until bestPage) {
+                scrollBuilderSidebarDown(ctx)
+            }
+            val pageItems = scanUpgradeDrawer(ctx, cal.builderSuggestionsRoi)
+            val targetNorm = ResourceParser.normalizeForMatch(best.name)
+            pageItems.firstOrNull {
+                !it.isUnaffordableRed &&
+                    it.currency != CurrencyType.GEMS &&
+                    ResourceParser.normalizeForMatch(it.name) == targetNorm
+            } ?: ResourceParser.selectBestLabUpgrade(pageItems, homeRes, cfg)
+        }
 
-        BotStateStore.updateStats { it.copy(labUpgradesStarted = it.labUpgradesStarted + 1) }
-        BotStateStore.log("Đã gửi lệnh nghiên cứu ${best.name} trong Lab!", LogLevel.SUCCESS)
+        if (finalLabTarget == null) {
+            closeBuilderSidebar(ctx)
+            return
+        }
+
+        BotStateStore.log("🧪 Bắt đầu nâng Lab: ${finalLabTarget.name} (giá ~${finalLabTarget.cost})", LogLevel.INFO)
+        ctx.tap(finalLabTarget.tapPoint, delayAfter = false)
+        ctx.sleep(720L)
+
+        // Strictly verify & tap ONLY a genuine GREEN non-Gem research/upgrade button (rejects Goblin Gem prompts & Books!)
+        val confirmed = tapUpgradeActionAndConfirm(ctx, preferredCurrency = finalLabTarget.currency, isWall = false)
+        closeBuilderSidebar(ctx)
+        if (confirmed) {
+            BotStateStore.updateStats { it.copy(labUpgradesStarted = it.labUpgradesStarted + 1) }
+            BotStateStore.log("🧪 Đã gửi lệnh nghiên cứu ${finalLabTarget.name} trong Lab!", LogLevel.SUCCESS)
+        } else {
+            BotStateStore.log("Hủy nâng Lab (${finalLabTarget.name}) vì Lab đang bận, đòi Gem hoặc không đủ tài nguyên.", LogLevel.INFO)
+        }
     }
 
     private suspend fun scanUpgradeDrawer(

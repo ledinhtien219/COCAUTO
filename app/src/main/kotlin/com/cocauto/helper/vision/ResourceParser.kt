@@ -226,6 +226,25 @@ object ResourceParser {
         return null
     }
 
+    /**
+     * Strictly extracts the Laboratory ratio ("0/1", "1/2") by preferring the RIGHTMOST valid fraction
+     * so adjacent Builder badge ("2/4") on the left NEVER pollutes Lab status!
+     */
+    fun parseStrictLabStatus(lines: List<OcrTextLine>): BuilderStatus? {
+        if (lines.isEmpty()) return null
+        val ordered = lines.sortedByDescending { it.bounds.right }
+        for (line in ordered) {
+            val matches = builderRatioRegex.findAll(line.text).toList()
+            if (matches.isEmpty()) continue
+            val lastMatch = matches.last()
+            val free = fixSingleDigit(lastMatch.groupValues[1]) ?: continue
+            val total = fixSingleDigit(lastMatch.groupValues[2]) ?: continue
+            val status = BuilderStatus(freeBuilders = free, totalBuilders = total)
+            if (status.isValid) return status
+        }
+        return null
+    }
+
     private fun fixSingleDigit(token: String): Int? = when (token) {
         "O", "o" -> 0
         "I", "l", "|" -> 1
